@@ -1,3 +1,4 @@
+use super::cootje::{Cootje, Pose};
 use crate::app::AppState;
 use crate::ui::{
     commands::{Command, button},
@@ -11,6 +12,7 @@ use gpui_kit::{
 };
 
 const WORDMARK: &str = "DROSTJE.";
+const MASCOT_SHARE: f32 = 0.52;
 
 fn wordmark(cx: &App) -> impl IntoElement {
     let stop = WORDMARK.len() - 1;
@@ -68,27 +70,25 @@ pub fn welcome(state: &AppState, owner: &WeakEntity<Workspace>, cx: &App) -> Any
         .overflow_hidden()
         .text_color(cx.theme().foreground)
         .children(crate::ui::theme::grain::layer(crate::ui::theme::grain(cx)))
+        .child(
+            div()
+                .absolute()
+                .size_full()
+                .child(Cootje::new(Pose::Wave).in_upper(MASCOT_SHARE)),
+        )
         .items_center()
-        .justify_center()
-        .p_6()
+        .child(div().h(relative(MASCOT_SHARE)).flex_shrink_0())
         .child(
             v_flex()
-                .w_full()
+                .debug_selector(|| "welcome-card".into())
                 .max_w(rems(30.))
                 .items_center()
                 .gap_3()
+                .px_6()
+                .py_4()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().background.opacity(0.88))
                 .text_center()
-                .relative()
-                .child(
-                    h_flex()
-                        .absolute()
-                        .bottom(relative(1.))
-                        .left_0()
-                        .w_full()
-                        .justify_center()
-                        .pb_3()
-                        .child(super::cootje::Cootje::new(super::cootje::Pose::Wave)),
-                )
                 .child(wordmark(cx))
                 .child(div().text_lg().child(if has_project {
                     "No thread selected"

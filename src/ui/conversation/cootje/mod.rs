@@ -1,54 +1,54 @@
 mod field;
-mod glyphs;
+mod poses;
 mod rain;
-mod reel;
+mod scene;
 
-pub(in crate::ui) use reel::Pose;
+pub(in crate::ui) use poses::Pose;
 
 use crate::ui::theme;
-use field::COLUMNS;
-use glyphs::{Cell, LEVELS, Polarity, Tone};
 use gpui_kit::{component::ActiveTheme, *};
-use reel::{BLANK_FRAME, CYCLE_TICKS, Frame, Reel, STEPS, Shot};
-use std::{ops::Range, sync::Arc, time::Duration};
+use poses::{CYCLE_TICKS, Poses, STEPS, Shot};
+use scene::{Ink, Polarity, Stage};
+use std::{
+    sync::{Arc, LazyLock},
+    time::{Duration, Instant},
+};
 
 const FPS: f32 = 12.;
-const SHADES: [f32; LEVELS as usize] = [0.45, 0.7, 1.];
+const TEXT_REMS: f32 = 0.75;
+const LINE_HEIGHT: f32 = 1.1;
+const PRINTABLE: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+static RAIN_STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 #[derive(Default)]
-enum Stage {
+enum Build {
     #[default]
     Unbuilt,
     Building,
-    Ready(Arc<Reel>),
+    Ready(Arc<Poses>),
     Unavailable,
 }
 
-#[derive(Default)]
-struct Reels([Stage; 2]);
+impl Global for Build {}
 
-impl Global for Reels {}
-
-fn reel(polarity: Polarity, cx: &mut App) -> Option<Arc<Reel>> {
-    let slot = polarity as usize;
-    match &cx.default_global::<Reels>().0[slot] {
-        Stage::Ready(reel) => return Some(reel.clone()),
-        Stage::Building | Stage::Unavailable => return None,
-        Stage::Unbuilt => {}
+fn poses(cx: &mut App) -> Option<Arc<Poses>> {
+    match cx.default_global::<Build>() {
+        Build::Ready(poses) => return Some(poses.clone()),
+        Build::Building | Build::Unavailable => return None,
+        Build::Unbuilt => {}
     }
-    cx.global_mut::<Reels>().0[slot] = Stage::Building;
+    cx.set_global(Build::Building);
     cx.spawn(async move |cx| {
-        let built = cx
-            .background_spawn(async move { Reel::bundled(polarity) })
-            .await;
+        let built = cx.background_spawn(async { Poses::bundled() }).await;
         cx.update(|cx| {
-            cx.global_mut::<Reels>().0[slot] = match built {
-                Ok(reel) => Stage::Ready(Arc::new(reel)),
+            cx.set_global(match built {
+                Ok(poses) => Build::Ready(Arc::new(poses)),
                 Err(error) => {
                     eprintln!("Could not draw the COOTJE mascot: {error:#}");
-                    Stage::Unavailable
+                    Build::Unavailable
                 }
-            };
+            });
             cx.refresh_windows();
         });
     })
@@ -64,67 +64,142 @@ fn tick_at(progress: f32) -> u64 {
     ((progress.clamp(0., 1.) * CYCLE_TICKS as f32) as u64).min(CYCLE_TICKS - 1)
 }
 
-fn runs(cells: &[Cell; COLUMNS]) -> Vec<(Range<usize>, Tone)> {
-    let mut start = 0;
-    cells
-        .chunk_by(|left, right| left.tone == right.tone)
-        .map(|run| {
-            let range = start..start + run.len();
-            start = range.end;
-            (range, run[0].tone)
-        })
-        .collect()
+fn rain_tick() -> u64 {
+    (RAIN_STARTED.elapsed().as_secs_f32() * FPS) as u64
+}
+
+#[derive(Clone)]
+struct Look {
+    face: Font,
+    size: Pixels,
+    body: Hsla,
+    pale: Hsla,
+    polarity: Polarity,
+    upper_share: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
-struct Palette {
-    body: Hsla,
-    pale: Hsla,
+enum Moment {
+    Held(Shot),
+    Raining { shot: Shot, tick: u64, gain: u8 },
 }
 
-impl Palette {
-    fn tint(self, tone: Tone) -> Option<Hsla> {
-        let shade = |level: u8| SHADES[usize::from(level).min(SHADES.len() - 1)];
-        match tone {
-            Tone::Blank => None,
-            Tone::Body(level) => Some(self.body.opacity(shade(level))),
-            Tone::Pale(level) => Some(self.pale.opacity(shade(level))),
-            Tone::Head => Some(self.pale),
-            Tone::Trail(depth) => Some(self.body.opacity(1. - 0.1 * f32::from(depth))),
-        }
+struct Metrics {
+    cell: Size<Pixels>,
+    baseline: Pixels,
+    glyphs: Vec<Option<(FontId, GlyphId)>>,
+}
+
+impl Metrics {
+    fn measure(look: &Look, window: &Window) -> Option<Self> {
+        let run = TextRun {
+            len: 1,
+            font: look.face.clone(),
+            color: look.body,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shape = |ix: usize| {
+            window.text_system().shape_line(
+                SharedString::new_static(&PRINTABLE[ix..ix + 1]),
+                look.size,
+                std::slice::from_ref(&run),
+                None,
+            )
+        };
+        let em = shape(PRINTABLE.find('M')?);
+        let height = look.size * LINE_HEIGHT;
+        (em.width > px(0.)).then(|| Self {
+            cell: size(em.width, height),
+            baseline: (height - em.ascent - em.descent) / 2. + em.ascent,
+            glyphs: (0..PRINTABLE.len())
+                .map(|ix| {
+                    let line = shape(ix);
+                    let run = line.runs.first()?;
+                    Some((run.font_id, run.glyphs.first()?.id))
+                })
+                .collect(),
+        })
     }
 }
 
-fn lines(frame: &Frame, palette: Palette) -> Vec<StyledText> {
-    frame
-        .iter()
-        .map(|cells| {
-            let text: String = cells.iter().map(|cell| char::from(cell.glyph)).collect();
-            StyledText::new(text).with_highlights(runs(cells).into_iter().filter_map(
-                |(range, tone)| {
-                    palette.tint(tone).map(|color| {
-                        (
-                            range,
-                            HighlightStyle {
-                                color: Some(color),
-                                ..Default::default()
-                            },
-                        )
-                    })
-                },
-            ))
-        })
-        .collect()
+fn blend(body: Hsla, pale: Hsla, white: u8, strength: u8) -> Hsla {
+    let (body, pale, white) = (body.to_rgb(), pale.to_rgb(), f32::from(white) / 255.);
+    let channel = |body: f32, pale: f32| body + (pale - body) * white;
+    Hsla::from(Rgba {
+        r: channel(body.r, pale.r),
+        g: channel(body.g, pale.g),
+        b: channel(body.b, pale.b),
+        a: channel(body.a, pale.a) * f32::from(strength) / 255.,
+    })
+}
+
+fn paint(bounds: Bounds<Pixels>, look: &Look, poses: &Poses, moment: Moment, window: &mut Window) {
+    let Some(metrics) = Metrics::measure(look, window) else {
+        return;
+    };
+    let columns = (bounds.size.width / metrics.cell.width) as usize;
+    let rows = (bounds.size.height / metrics.cell.height).ceil() as usize;
+    let stage = Stage::new(
+        columns,
+        rows,
+        metrics.cell.width / metrics.cell.height,
+        look.upper_share,
+    );
+    let left = (bounds.size.width - metrics.cell.width * columns as f32) / 2.;
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        let mut put = |column: usize, row: usize, ink: Ink| {
+            let Some(Some((face, glyph))) = metrics.glyphs.get(usize::from(ink.glyph - b' '))
+            else {
+                return;
+            };
+            let _ = window.paint_glyph(
+                bounds.origin
+                    + point(
+                        left + metrics.cell.width * column as f32,
+                        metrics.cell.height * row as f32 + metrics.baseline,
+                    ),
+                *face,
+                *glyph,
+                look.size,
+                blend(look.body, look.pale, ink.white, ink.strength),
+            );
+        };
+        match moment {
+            Moment::Held(shot) => stage.hold(poses, shot, look.polarity, &mut put),
+            Moment::Raining { shot, tick, gain } => {
+                stage.rain(poses, shot, look.polarity, tick, gain, &mut put)
+            }
+        }
+    });
+}
+
+fn backdrop(look: Look, poses: Arc<Poses>, moment: Moment) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| paint(bounds, &look, &poses, moment, window),
+    )
+    .size_full()
 }
 
 #[derive(IntoElement)]
 pub(in crate::ui) struct Cootje {
     entrance: Pose,
+    upper_share: Option<f32>,
 }
 
 impl Cootje {
     pub(in crate::ui) fn new(entrance: Pose) -> Self {
-        Self { entrance }
+        Self {
+            entrance,
+            upper_share: None,
+        }
+    }
+
+    pub(in crate::ui) fn in_upper(mut self, share: f32) -> Self {
+        self.upper_share = Some(share);
+        self
     }
 }
 
@@ -135,31 +210,27 @@ impl RenderOnce for Cootje {
         } else {
             Polarity::InkOnPaper
         };
-        let palette = Palette {
+        let mut face = font(cx.theme().mono_font_family.clone());
+        face.features = FontFeatures::disable_ligatures();
+        let look = Look {
+            face,
+            size: window.rem_size() * TEXT_REMS,
             body: theme::signature(cx),
             pale: cx.theme().foreground,
+            polarity,
+            upper_share: self.upper_share,
         };
         let entrance = self.entrance;
-        let canvas = div()
-            .debug_selector(|| "cootje".into())
-            .flex_shrink_0()
-            .font_family(cx.theme().mono_font_family.clone())
-            .font_features(FontFeatures::disable_ligatures())
-            .text_size(rems(0.4375))
-            .line_height(relative(1.1))
-            .text_left()
-            .whitespace_nowrap();
-        let Some(reel) = reel(polarity, cx) else {
-            return canvas
-                .children(lines(&BLANK_FRAME, palette))
-                .into_any_element();
+        let stage = div().debug_selector(|| "cootje".into()).size_full();
+        let Some(poses) = poses(cx) else {
+            return stage.into_any_element();
         };
         if cx.reduce_motion() || !window.is_window_active() {
-            return canvas
-                .children(lines(reel.frame(Shot::Hold(entrance)), palette))
+            return stage
+                .child(backdrop(look, poses, Moment::Held(Shot::Hold(entrance))))
                 .into_any_element();
         }
-        canvas
+        stage
             .with_animations(
                 "cootje-reel",
                 vec![
@@ -168,14 +239,24 @@ impl RenderOnce for Cootje {
                         .repeat()
                         .with_max_fps(FPS),
                 ],
-                move |canvas, act, progress| {
-                    if act == 0 {
-                        let shot = reel::appearing(entrance, progress);
-                        return canvas.children(lines(reel.frame(shot), palette));
-                    }
-                    let tick = tick_at(progress);
-                    let frame = rain::fall(reel.frame(reel::cycling(entrance, tick)), tick);
-                    canvas.children(lines(&frame, palette))
+                move |stage, act, progress| {
+                    let (shot, gain) = if act == 0 {
+                        (
+                            poses::appearing(entrance, progress),
+                            (progress.clamp(0., 1.) * 255.) as u8,
+                        )
+                    } else {
+                        (poses::cycling(entrance, tick_at(progress)), 255)
+                    };
+                    stage.child(backdrop(
+                        look.clone(),
+                        poses.clone(),
+                        Moment::Raining {
+                            shot,
+                            tick: rain_tick(),
+                            gain,
+                        },
+                    ))
                 },
             )
             .into_any_element()
@@ -184,35 +265,11 @@ impl RenderOnce for Cootje {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CYCLE_TICKS,
-        field::COLUMNS,
-        glyphs::{BLANK, Cell, Tone},
-        runs, tick_at,
-    };
+    use super::{CYCLE_TICKS, PRINTABLE, tick_at};
 
     #[test]
-    fn highlight_runs_tile_a_line_in_order() {
-        let mut cells = [BLANK; COLUMNS];
-        for (column, cell) in cells.iter_mut().enumerate().skip(3).take(9) {
-            *cell = Cell {
-                glyph: b'$',
-                tone: if column < 7 {
-                    Tone::Body(2)
-                } else {
-                    Tone::Pale(1)
-                },
-            };
-        }
-        assert_eq!(
-            runs(&cells),
-            [
-                (0..3, Tone::Blank),
-                (3..7, Tone::Body(2)),
-                (7..12, Tone::Pale(1)),
-                (12..COLUMNS, Tone::Blank),
-            ]
-        );
+    fn every_printable_glyph_can_be_painted() {
+        assert_eq!(PRINTABLE.as_bytes(), (b' '..=b'~').collect::<Vec<_>>());
     }
 
     #[test]
@@ -225,10 +282,10 @@ mod tests {
 
 #[cfg(all(test, feature = "runtime-qa"))]
 mod window_tests {
-    use super::{Cootje, FPS, Pose, Reels, Stage};
+    use super::{Build, Cootje, FPS, Pose};
     use gpui_kit::{
-        AppContext, Context, IntoElement, ParentElement, Render, TestAppContext, VisualTestContext,
-        Window, WindowHandle, component::Root, div, px,
+        AppContext, Context, IntoElement, ParentElement, Render, Styled, TestAppContext,
+        VisualTestContext, Window, WindowHandle, component::Root, div, px,
     };
     use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -236,7 +293,7 @@ mod window_tests {
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.0.set(self.0.get() + 1);
-            div().child(Cootje::new(Pose::Wave))
+            div().w(px(900.)).h(px(700.)).child(Cootje::new(Pose::Wave))
         }
     }
 
@@ -263,14 +320,8 @@ mod window_tests {
         .unwrap();
     }
 
-    fn built(cx: &mut TestAppContext) -> usize {
-        cx.update(|cx| {
-            cx.default_global::<Reels>()
-                .0
-                .iter()
-                .filter(|stage| matches!(stage, Stage::Ready(_)))
-                .count()
-        })
+    fn built(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| matches!(cx.default_global::<Build>(), Build::Ready(_)))
     }
 
     fn a_frame_later(cx: &mut TestAppContext, window: WindowHandle<Root>) {
@@ -284,28 +335,31 @@ mod window_tests {
     }
 
     #[gpui_kit::test]
-    fn the_mascot_keeps_its_place_while_the_poses_are_drawn_in_the_background(
+    fn the_backdrop_fills_its_pane_while_the_poses_are_drawn_in_the_background(
         cx: &mut TestAppContext,
     ) {
         let (window, _) = open(cx, true);
         draw(cx, window);
-        assert_eq!(built(cx), 0, "nothing is decoded on the GPUI thread");
+        assert!(!built(cx), "nothing is decoded on the GPUI thread");
         let waiting = VisualTestContext::from_window(window.into(), cx)
             .debug_bounds("cootje")
-            .expect("the mascot reserves its place");
-        assert!(waiting.size.width > px(0.) && waiting.size.height > px(0.));
+            .expect("the backdrop takes its place");
+        assert_eq!(
+            (waiting.size.width, waiting.size.height),
+            (px(900.), px(700.))
+        );
 
         cx.run_until_parked();
         draw(cx, window);
-        assert_eq!(built(cx), 1, "only the polarity in use is built");
+        assert!(built(cx));
         let drawn = VisualTestContext::from_window(window.into(), cx)
             .debug_bounds("cootje")
-            .expect("the mascot renders");
-        assert_eq!(drawn.size, waiting.size);
+            .expect("the backdrop renders");
+        assert_eq!(drawn, waiting);
     }
 
     #[gpui_kit::test]
-    fn the_reel_repaints_on_a_capped_timer_instead_of_every_frame(cx: &mut TestAppContext) {
+    fn the_rain_repaints_on_a_capped_timer_instead_of_every_frame(cx: &mut TestAppContext) {
         let (window, renders) = open(cx, false);
         cx.run_until_parked();
         draw(cx, window);
@@ -317,16 +371,16 @@ mod window_tests {
                 window.simulate_next_frame(cx)
             })
             .unwrap();
-        assert_eq!(callbacks, 0, "the reel must not request every frame");
+        assert_eq!(callbacks, 0, "the rain must not request every frame");
         cx.run_until_parked();
         assert_eq!(renders.get(), first);
 
         a_frame_later(cx, window);
-        assert!(renders.get() > first, "the reel keeps playing");
+        assert!(renders.get() > first, "the rain keeps falling");
     }
 
     #[gpui_kit::test]
-    fn reduced_motion_holds_the_entrance_pose_still(cx: &mut TestAppContext) {
+    fn reduced_motion_holds_the_entrance_pose_without_rain(cx: &mut TestAppContext) {
         let (window, renders) = open(cx, true);
         cx.run_until_parked();
         draw(cx, window);
@@ -338,7 +392,7 @@ mod window_tests {
     }
 
     #[gpui_kit::test]
-    fn a_window_in_the_background_stops_the_reel(cx: &mut TestAppContext) {
+    fn a_window_in_the_background_stops_the_rain(cx: &mut TestAppContext) {
         let (window, renders) = open(cx, false);
         cx.run_until_parked();
         draw(cx, window);

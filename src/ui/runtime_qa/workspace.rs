@@ -38,15 +38,25 @@ async fn empty_workspace_actions_stay_compact(cx: &mut TestAppContext) {
                     "{action} stretches across the thread pane: {bounds:?}"
                 );
                 assert!(thread.contains(&bounds.center()));
-                assert!(bounds.center().y > thread.origin.y + thread.size.height * 0.3);
-                assert!(bounds.center().y < thread.origin.y + thread.size.height * 0.7);
+                assert!(bounds.center().y > thread.origin.y + thread.size.height * 0.5);
+                assert!(
+                    bounds.bottom() < thread.origin.y + thread.size.height * 0.95,
+                    "{action} leaves the pane: {bounds:?} in {thread:?}"
+                );
             }
             let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
-            let cootje = visual.debug_bounds("cootje").expect("the mascot renders");
+            let cootje = visual.debug_bounds("cootje").expect("the backdrop renders");
             let wordmark = visual
                 .debug_bounds("wordmark")
                 .expect("the wordmark renders");
-            assert!(cootje.bottom() <= wordmark.top(), "{cootje:?} {wordmark:?}");
+            assert!(
+                cootje.contains(&wordmark.origin) && cootje.contains(&wordmark.bottom_right()),
+                "{cootje:?} {wordmark:?}"
+            );
+            assert!(
+                wordmark.top() > cootje.top() + cootje.size.height * 0.5,
+                "the upper half is left to the mascot: {cootje:?} {wordmark:?}"
+            );
             assert!(
                 (cootje.center().x - wordmark.center().x).abs() < px(1.),
                 "{cootje:?} {wordmark:?}"

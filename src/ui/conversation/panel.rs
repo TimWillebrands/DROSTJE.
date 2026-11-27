@@ -188,11 +188,9 @@ fn render_content(
                 .min_w_0()
                 .when(untouched, |area| {
                     area.child(
-                        h_flex()
+                        div()
                             .absolute()
                             .size_full()
-                            .items_center()
-                            .justify_center()
                             .overflow_hidden()
                             .child(super::cootje::Cootje::new(super::cootje::Pose::Scribe)),
                     )
