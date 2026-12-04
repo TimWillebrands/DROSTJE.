@@ -15,6 +15,7 @@ const MAX_TITLE_CHARS: usize = 200;
 const RUNTIME_STOPPED: &str = "Runtime stopped before the turn reported an end";
 const FAILED_WITHOUT_REASON: &str = "The harness reported a failed turn without a reason";
 const ENDED_WITHOUT_OUTCOME: &str = "The harness ended the turn without reporting how it ended";
+const MAX_START_FAILURE_CHARS: usize = 2000;
 const NEEDS_AUTOMATIC_DELIVERY: &str = "Join the Space network and allow automatic delivery before starting Subagents; their reports arrive as network messages";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +159,25 @@ pub(super) fn runtime_stopped() -> (SubagentOutcome, ReportOutcome) {
             reason: RUNTIME_STOPPED.into(),
         },
     )
+}
+
+pub(super) fn failed_start() -> (Uuid, SubagentTurn) {
+    let turn = Uuid::new_v4();
+    let now = platform::now();
+    (
+        turn,
+        SubagentTurn {
+            request_id: turn,
+            started_at: now.clone(),
+            settled_at: Some(now),
+            outcome: Some(SubagentOutcome::Failed),
+        },
+    )
+}
+
+pub(super) fn start_failure_reason(error: &str) -> String {
+    let error: String = error.trim().chars().take(MAX_START_FAILURE_CHARS).collect();
+    format!("The Subagent's runtime could not start: {error}")
 }
 
 pub(super) fn record_settled_turn(
@@ -997,6 +1017,41 @@ impl AppState {
         }
         self.subagents.turn_started(child, turn);
         self.save_thread(thread);
+    }
+
+    pub(super) fn subagent_start_failed(&mut self, child: ThreadId, error: &str) {
+        if self.subagents.live_turn(child).is_some() {
+            return;
+        }
+        let Some(mut thread) = self
+            .snapshot
+            .threads
+            .iter()
+            .find(|thread| {
+                thread.id == child
+                    && !thread.queued.is_empty()
+                    && thread
+                        .subagent
+                        .as_ref()
+                        .is_some_and(|link| link.turn.is_none())
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let (turn, record) = failed_start();
+        if let Some(link) = &mut thread.subagent {
+            link.turn = Some(record);
+        }
+        self.subagents.turn_started(child, turn);
+        self.save_thread(thread);
+        self.report_subagent_turn(
+            child,
+            turn,
+            ReportOutcome::Failed {
+                reason: start_failure_reason(error),
+            },
+        );
     }
 
     pub(super) fn subagent_runtime_stopped(&mut self, child: ThreadId) {

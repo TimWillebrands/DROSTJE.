@@ -17,6 +17,7 @@ struct Fixture {
     state: Entity<AppState>,
     project: ProjectId,
     work: async_channel::Receiver<Request>,
+    runtimes: std::cell::RefCell<HashMap<ThreadId, Runtime>>,
 }
 
 impl Drop for Fixture {
@@ -121,6 +122,7 @@ fn open(cx: &mut TestAppContext) -> Fixture {
         state,
         project: project_id,
         work,
+        runtimes: Default::default(),
     }
 }
 
@@ -204,10 +206,47 @@ fn begin(
     token: Uuid,
     action: Value,
 ) -> std::sync::mpsc::Receiver<std::result::Result<Value, String>> {
+    begin_with(f, cx, caller, token, action, true)
+}
+
+fn begin_with(
+    f: &Fixture,
+    cx: &mut TestAppContext,
+    caller: ThreadId,
+    token: Uuid,
+    action: Value,
+    attach_runtime: bool,
+) -> std::sync::mpsc::Receiver<std::result::Result<Value, String>> {
     let action: Action = serde_json::from_value(action).unwrap();
     let (reply, response) = std::sync::mpsc::channel();
     f.state.update(cx, |state, _| {
-        state.subagent_tool(caller, token, action, reply)
+        let known: HashSet<ThreadId> = state.snapshot.threads.iter().map(|t| t.id).collect();
+        state.subagent_tool(caller, token, action, reply);
+        if !attach_runtime {
+            return;
+        }
+        let created: Vec<ThreadId> = state
+            .snapshot
+            .threads
+            .iter()
+            .filter(|thread| thread.subagent.is_some() && !known.contains(&thread.id))
+            .map(|thread| thread.id)
+            .collect();
+        for child in created {
+            let (token, native) = attach(state, child);
+            let session = state.conversations.get_mut(&child).unwrap();
+            session.state = ConversationState::Starting;
+            session.persisted = false;
+            session.auto_dispatch = true;
+            f.runtimes.borrow_mut().insert(
+                child,
+                Runtime {
+                    id: child,
+                    token,
+                    native,
+                },
+            );
+        }
     });
     response
 }
@@ -306,18 +345,10 @@ fn reports(requests: Vec<Request>) -> Vec<(ThreadId, ThreadId, Report, String)> 
 
 fn spawned(f: &Fixture, cx: &mut TestAppContext, parent: &Runtime, fields: Value) -> Runtime {
     let child = child_of(&spawn(f, cx, parent, fields));
-    f.state.update(cx, |state, _| {
-        let (token, native) = attach(state, child);
-        let session = state.conversations.get_mut(&child).unwrap();
-        session.state = ConversationState::Starting;
-        session.persisted = false;
-        session.auto_dispatch = true;
-        Runtime {
-            id: child,
-            token,
-            native,
-        }
-    })
+    f.runtimes
+        .borrow_mut()
+        .remove(&child)
+        .expect("a shared spawn gets a test runtime in place of the real one")
 }
 
 fn start_turn(f: &Fixture, cx: &mut TestAppContext, child: &Runtime) -> Uuid {
@@ -401,10 +432,8 @@ fn a_shared_spawn_creates_a_linked_child_that_is_saved_before_the_reply(cx: &mut
     assert_eq!(reply["permission"], "default");
     assert_eq!(reply["model"], Value::Null);
     let child = child_of(&result);
-    f.state.update(cx, |state, _| {
+    f.state.read_with(cx, |state, _| {
         assert!(state.conversations[&child].auto_dispatch);
-        let session = state.conversations.get_mut(&child).unwrap();
-        session.state = ConversationState::Starting;
     });
     let store = f.state.read_with(cx, |state, _| state.store.clone());
     let saved = smol::block_on(store.snapshot()).unwrap();
@@ -1215,5 +1244,123 @@ fn worktree_spawns_wait_for_their_own_checkout_one_at_a_time_per_project(cx: &mu
     assert!(
         retried.is_err(),
         "the failed request id holds no child to return"
+    );
+}
+
+#[gpui_kit::test]
+fn a_subagent_whose_runtime_cannot_start_reports_failed_once(cx: &mut TestAppContext) {
+    let f = open(cx);
+    let parent = parent(&f, cx, "omp", None);
+    drain(&f);
+    let response = begin_with(
+        &f,
+        cx,
+        parent.id,
+        parent.token,
+        json!({"action": "spawn", "prompt": "Never sent", "request_id": "broken"}),
+        false,
+    );
+    let child = child_of(&wait(cx, "the spawn reply", |_| response.try_recv().ok()));
+    let mut sent = wait(cx, "the failed start to be reported", |_| {
+        let sent = reports(drain(&f));
+        (!sent.is_empty()).then_some(sent)
+    });
+    assert_eq!(sent.len(), 1);
+    let (from, to, report, body) = sent.pop().unwrap();
+    assert_eq!((from, to), (child, parent.id));
+    let ReportOutcome::Failed { reason } = &report.outcome else {
+        panic!(
+            "a child that cannot start is failed, got {:?}",
+            report.outcome
+        );
+    };
+    assert!(
+        reason.starts_with("The Subagent's runtime could not start: "),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("executable is missing or not executable"),
+        "{reason}"
+    );
+    assert!(!report.truncated);
+    assert_eq!(body, network_subagents::EMPTY_REPORT_BODY);
+    let recorded = thread(&f, cx, child).subagent.unwrap().turn.unwrap();
+    assert_eq!(recorded.request_id, report.turn);
+    assert_eq!(recorded.outcome, Some(SubagentOutcome::Failed));
+    assert!(recorded.settled_at.is_some());
+    assert_eq!(status_of(&f, cx, parent.id, child), RowStatus::Failed);
+    assert_eq!(
+        thread(&f, cx, child).queued[0].text,
+        "Never sent",
+        "the prompt stays queued and is never resent"
+    );
+    f.state.update(cx, |state, cx| {
+        assert!(!state.conversations[&child].auto_dispatch);
+        state.receive_conversation(
+            child,
+            ConversationEvent::StateChanged(ConversationState::Failed),
+            cx,
+        );
+        assert!(state.stop_subagent_reason(child).is_some());
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(reports(drain(&f)).is_empty(), "exactly one report");
+
+    let starting = spawned(
+        &f,
+        cx,
+        &parent,
+        json!({"prompt": "Two", "request_id": "two"}),
+    );
+    drain(&f);
+    f.state.update(cx, |state, cx| {
+        state.receive_conversation(
+            starting.id,
+            ConversationEvent::StateChanged(ConversationState::Disconnected),
+            cx,
+        )
+    });
+    let sent = reports(drain(&f));
+    assert_eq!(
+        sent.len(),
+        1,
+        "a runtime that dies before its first prompt fails too"
+    );
+    assert!(matches!(
+        &sent[0].2.outcome,
+        ReportOutcome::Failed { reason } if reason.starts_with("The Subagent's runtime could not start")
+    ));
+    assert_eq!(status_of(&f, cx, parent.id, starting.id), RowStatus::Failed);
+
+    let store = f.state.read_with(cx, |state, _| state.store.clone());
+    wait(cx, "the failed start to be saved", |_| {
+        let saved = smol::block_on(store.snapshot()).unwrap();
+        saved
+            .threads
+            .iter()
+            .find(|t| t.id == starting.id)
+            .and_then(|t| t.subagent.as_ref()?.turn.as_ref()?.outcome)
+            .map(|_| ())
+    });
+    let reopened = open_store(cx, &f.directory, store);
+    let work = reopened.update(cx, |state, _| {
+        let work = state.network.capture_requests();
+        state.ensure_conversation(child);
+        work
+    });
+    wait(cx, "the reopened runtime to fail to open", |cx| {
+        reopened
+            .read_with(cx, |state, _| {
+                state.conversations[&child].state == ConversationState::Failed
+            })
+            .then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    let requests: Vec<_> = std::iter::from_fn(|| work.try_recv().ok()).collect();
+    assert!(
+        reports(requests).is_empty(),
+        "nothing is reported after a restart"
     );
 }

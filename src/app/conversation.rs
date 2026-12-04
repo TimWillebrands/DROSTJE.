@@ -977,6 +977,7 @@ impl AppState {
         let mut save = None;
         let mut subagent_settled = None;
         let mut runtime_stopped = false;
+        let mut start_failed = None;
         let refresh_diff = matches!(
             &event,
             ConversationEvent::Ready { .. }
@@ -1115,7 +1116,11 @@ impl AppState {
                     ConversationState::Disconnected | ConversationState::Failed
                 ) {
                     session.requests.clear();
-                    session.auto_dispatch = false;
+                    if std::mem::take(&mut session.auto_dispatch) {
+                        start_failed = Some(session.error.clone().unwrap_or_else(|| {
+                            format!("the runtime became {state:?} before its first prompt was sent")
+                        }));
+                    }
                     runtime_stopped = true;
                 }
                 session.state = state;
@@ -1433,6 +1438,9 @@ impl AppState {
         }
         if let Some((request_id, outcome)) = subagent_settled {
             self.report_subagent_turn(id, request_id, outcome);
+        }
+        if let Some(error) = start_failed {
+            self.subagent_start_failed(id, &error);
         }
         if runtime_stopped {
             self.subagent_runtime_stopped(id);
