@@ -48,7 +48,10 @@ pub enum RemovalFailure {
     Other(String),
 }
 
+pub(super) type WorktreeGate = Arc<smol::lock::Mutex<()>>;
+
 pub(super) struct WorktreePlan {
+    gate: WorktreeGate,
     id: WorktreeId,
     project_id: ProjectId,
     created_by: ThreadId,
@@ -60,8 +63,15 @@ pub(super) struct WorktreePlan {
 }
 
 impl WorktreePlan {
-    pub(super) fn create(self) -> Result<Worktree> {
+    pub(super) async fn create_in_turn(self) -> Result<Worktree> {
+        let gate = self.gate.clone();
+        let _turn = gate.lock().await;
+        smol::unblock(move || self.create()).await
+    }
+
+    fn create(self) -> Result<Worktree> {
         let Self {
+            gate: _,
             id,
             project_id,
             created_by,
@@ -402,7 +412,8 @@ impl AppState {
         });
         let sender = self.events.clone();
         smol::spawn(async move {
-            let result = smol::unblock(move || plan.create())
+            let result = plan
+                .create_in_turn()
                 .await
                 .map_err(|error| format!("{error:#}"));
             let _ = sender
@@ -414,13 +425,14 @@ impl AppState {
     }
 
     pub(super) fn worktree_plan(
-        &self,
+        &mut self,
         project: &Project,
         base: String,
         branches: HashSet<String>,
         created_by: ThreadId,
     ) -> WorktreePlan {
         WorktreePlan {
+            gate: self.worktree_gates.entry(project.id).or_default().clone(),
             id: Uuid::new_v4(),
             project_id: project.id,
             created_by,
@@ -952,3 +964,6 @@ impl AppState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

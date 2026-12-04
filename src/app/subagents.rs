@@ -939,7 +939,8 @@ impl AppState {
             let plan = self.worktree_plan(&owner, base, branches, child);
             let sender = self.events.clone();
             smol::spawn(async move {
-                let result = smol::unblock(move || plan.create())
+                let result = plan
+                    .create_in_turn()
                     .await
                     .map(Box::new)
                     .map_err(|error| format!("{error:#}"));
