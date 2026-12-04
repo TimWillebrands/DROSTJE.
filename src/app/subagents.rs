@@ -11,6 +11,7 @@ pub const STOP_RUNNING_SUBAGENTS_FIRST: &str = "Stop its running Subagents first
 pub const NOT_A_SUBAGENT: &str = "This Conversation is not a Subagent";
 pub const SUBAGENT_NOT_RUNNING: &str = "Subagent is not running";
 pub const PARENT_ARCHIVED: &str = "Parent Conversation was archived";
+pub const SUBAGENT_CANNOT_START_SUBAGENTS: &str = "A Subagent cannot start Subagents of its own";
 const MAX_TITLE_CHARS: usize = 200;
 const RUNTIME_STOPPED: &str = "Runtime stopped before the turn reported an end";
 const FAILED_WITHOUT_REASON: &str = "The harness reported a failed turn without a reason";
@@ -456,6 +457,16 @@ impl AppState {
         {
             self.select_thread(parent);
         }
+    }
+
+    pub fn subagent_start_reason(&self, parent: ThreadId) -> Option<String> {
+        let Some(caller) = self.snapshot.threads.iter().find(|t| t.id == parent) else {
+            return Some("Conversation no longer exists".into());
+        };
+        if caller.subagent.is_some() {
+            return Some(SUBAGENT_CANNOT_START_SUBAGENTS.into());
+        }
+        self.subagent_parent_reason(caller)
     }
 
     fn subagent_capabilities(&self, parent: ThreadId) -> Value {

@@ -213,6 +213,37 @@ impl ConversationSession {
     }
 }
 
+#[cfg(all(test, feature = "runtime-qa"))]
+impl AppState {
+    pub(crate) fn attach_test_runtime(
+        &mut self,
+        id: ThreadId,
+    ) -> async_channel::Receiver<ConversationCommand> {
+        let (commands, native) = async_channel::unbounded();
+        let mut session = ConversationSession::new(None);
+        session.commands = Some(commands);
+        session.state = ConversationState::Ready;
+        session.persisted = true;
+        self.conversations.insert(id, session);
+        native
+    }
+
+    pub(crate) fn insert_test_subagent(&mut self, child: Thread) {
+        let parent = child
+            .subagent
+            .as_ref()
+            .expect("a Subagent has a parent")
+            .parent;
+        let space = self
+            .thread_space(parent)
+            .expect("the parent belongs to a Space");
+        let (id, project) = (child.id, child.project_id);
+        self.save_thread(child);
+        self.register_thread_membership(id, project, space)
+            .expect("the Subagent joins its parent's Space");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
