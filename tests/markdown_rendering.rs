@@ -39,7 +39,7 @@ mod macos {
                         .w(px(self.width))
                         .child(drostje::ui::conversation::markdown_text(
                             "markdown",
-                            self.text.clone(),
+                            &self.text,
                             drostje::ui::conversation::Markdown::Element,
                         )),
                 )
