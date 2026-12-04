@@ -1568,6 +1568,7 @@ mod tests {
             execution_started: false,
             pull_request: None,
             issues: Vec::new(),
+            subagent: None,
             draft: String::new(),
             attachments: Vec::new(),
             submission: None,
