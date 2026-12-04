@@ -365,10 +365,16 @@ pub fn configure_harness(
     let config = config?;
     let instructions = instructions(config.remote, config.parent);
     let names = tool_names(harness, config.remote);
-    let url = format!(
-        "{}/mcp/{}/{}",
-        config.endpoint, config.thread, config.network_token
-    );
+    let url = match config.parent {
+        Some(parent) => format!(
+            "{}/mcp/{}/{}/{parent}",
+            config.endpoint, config.thread, config.network_token
+        ),
+        None => format!(
+            "{}/mcp/{}/{}",
+            config.endpoint, config.thread, config.network_token
+        ),
+    };
     let install = || -> Result<HarnessLaunch> {
         let directory = session_dir.join("browser-tools");
         std::fs::create_dir_all(&directory).context("Create browser tool extension directory")?;
@@ -745,7 +751,8 @@ fn handle_http(
         let mut segments = scope.split('/');
         let thread = Uuid::parse_str(segments.next()?).ok()?;
         let token = segments.next().map(Uuid::parse_str).transpose().ok()?;
-        (segments.next().is_none()).then_some((thread, token))
+        let parent = segments.next().map(Uuid::parse_str).transpose().ok()?;
+        (segments.next().is_none()).then_some((thread, token, parent))
     });
     if request.path != route && mcp_scope.is_none() {
         return HttpResponse::json(404, json!({"error": "Unknown browser tool endpoint"}));
@@ -761,8 +768,8 @@ fn handle_http(
         Ok(body) => body,
         Err(error) => return HttpResponse::json(400, json!({"error": error.to_string()})),
     };
-    if let Some((thread, token)) = mcp_scope {
-        return handle_mcp(body, thread, token, output, specs, transport);
+    if let Some((thread, token, parent)) = mcp_scope {
+        return handle_mcp(body, thread, token, parent, output, specs, transport);
     }
     let result = serde_json::from_value::<ToolCall>(body)
         .map_err(anyhow::Error::from)
@@ -781,6 +788,7 @@ fn handle_mcp(
     body: Value,
     thread: Uuid,
     network_token: Option<Uuid>,
+    parent: Option<Uuid>,
     output: &async_channel::Sender<BrowserToolRequest>,
     specs: &Value,
     transport: &Transport<'_>,
@@ -807,7 +815,7 @@ fn handle_mcp(
                 })
                 .unwrap_or("2025-03-26");
             json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},
-                "serverInfo":{"name":"drostje-browser","version":env!("CARGO_PKG_VERSION")},"instructions":instructions(transport.remote, None)})
+                "serverInfo":{"name":"drostje-browser","version":env!("CARGO_PKG_VERSION")},"instructions":instructions(transport.remote, parent)})
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":specs}),
@@ -1822,6 +1830,8 @@ mod tests {
             format!("/mcp/{thread}/invalid"),
             format!("/mcp/{thread}/{token}/extra"),
             format!("/mcp/{thread}/{token}/"),
+            format!("/mcp/{thread}/{token}/{}/", Uuid::new_v4()),
+            format!("/mcp/{thread}/{token}/{}/extra", Uuid::new_v4()),
         ] {
             let result = post(
                 &server,
@@ -2094,6 +2104,99 @@ mod tests {
         assert!(!requests.is_closed());
         drop(other);
         assert!(requests.is_closed());
+    }
+
+    fn claude_mcp_path(
+        server: &BrowserToolServer,
+        directory: &Path,
+        thread: Uuid,
+        token: Uuid,
+        parent: Option<Uuid>,
+        remote: bool,
+    ) -> Result<String> {
+        let config = BrowserToolConfig {
+            endpoint: server.endpoint(),
+            thread,
+            network_token: token,
+            remote,
+            parent,
+        };
+        let mut claude = Command::new("claude");
+        ensure!(configure_harness(&mut claude, "claude-code", directory, Some(&config)).is_none());
+        let mcp: Value =
+            serde_json::from_slice(&std::fs::read(directory.join("browser-tools/mcp.json"))?)?;
+        let url = mcp["mcpServers"]["drostje"]["url"]
+            .as_str()
+            .context("Claude Code MCP URL")?;
+        Ok(url
+            .strip_prefix(&server.endpoint())
+            .context("The MCP URL lives under the tool endpoint")?
+            .to_owned())
+    }
+
+    fn initialized_instructions(server: &BrowserToolServer, path: &str) -> String {
+        let initialized = post(
+            server,
+            path,
+            json!({"jsonrpc":"2.0","id":0,"method":"initialize"}),
+        );
+        initialized["result"]["instructions"]
+            .as_str()
+            .unwrap_or_else(|| panic!("initialize on {path} returned {initialized}"))
+            .to_owned()
+    }
+
+    #[test]
+    fn mcp_initialize_gives_a_subagent_its_own_section_and_a_parent_the_spawning_one() -> Result<()>
+    {
+        let directory = std::env::temp_dir().join(format!("drostje-tools-{}", Uuid::new_v4()));
+        let local = BrowserToolServer::start_with_mode(false)?;
+        let (thread, token, parent) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+
+        let child_path = claude_mcp_path(&local, &directory, thread, token, Some(parent), false)?;
+        let child = initialized_instructions(&local, &child_path);
+        assert!(
+            !child.contains(SUBAGENT_INSTRUCTIONS),
+            "a Subagent is not told how to spawn Subagents"
+        );
+        assert!(child.contains(&subagent_child_instructions(parent)));
+        assert!(child.contains(&format!("You are a Subagent of Conversation {parent}")));
+        assert!(child.starts_with(LOCAL_INSTRUCTIONS));
+        assert!(child.contains(INSTRUCTIONS) && child.contains(KIT_REFERENCE));
+
+        let requests = local.requests();
+        let worker = thread::spawn(move || {
+            let request = requests.recv_blocking().unwrap();
+            assert_eq!(request.thread, thread);
+            assert!(matches!(request.operation,
+                BrowserToolOperation::Subagents { token: actual, action: drostje_network::subagents::Action::List {} }
+                    if actual == token));
+            request.reply.send(Ok(json!({"subagents":[]}))).unwrap();
+        });
+        let listed = post(
+            &local,
+            &child_path,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"subagents","arguments":{"action":"list"}}}),
+        );
+        assert_eq!(listed["result"]["isError"], false, "{listed}");
+        worker.join().unwrap();
+
+        let normal_path = claude_mcp_path(&local, &directory, thread, token, None, false)?;
+        assert_eq!(normal_path, format!("/mcp/{thread}/{token}"));
+        let normal = initialized_instructions(&local, &normal_path);
+        assert!(normal.contains(SUBAGENT_INSTRUCTIONS));
+        assert!(!normal.contains("You are a Subagent"));
+
+        let remote = BrowserToolServer::start_with_mode(true)?;
+        let remote_path = claude_mcp_path(&remote, &directory, thread, token, None, true)?;
+        assert_eq!(remote_path, format!("/mcp/{thread}/{token}"));
+        let instructions_on_host = initialized_instructions(&remote, &remote_path);
+        assert_eq!(instructions_on_host, instructions(true, None));
+        assert!(!instructions_on_host.contains(SUBAGENT_INSTRUCTIONS));
+        assert!(!instructions_on_host.contains("You are a Subagent"));
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
     }
 
     #[test]
