@@ -177,6 +177,7 @@ impl AppState {
                     }
                     return;
                 }
+                let mut start_failed = None;
                 match (
                     self.conversations
                         .get_mut(&id)
@@ -188,12 +189,18 @@ impl AppState {
                     }
                     (Some(session), Err(error)) => {
                         session.state = ConversationState::Failed;
+                        if std::mem::take(&mut session.auto_dispatch) {
+                            start_failed = Some(error.clone());
+                        }
                         session.error = Some(error);
                     }
                     (None, Ok(handle)) => {
                         let _ = handle.commands.try_send(ConversationCommand::Close);
                     }
                     (None, Err(_)) => {}
+                }
+                if let Some(error) = start_failed {
+                    self.subagent_start_failed(id, &error);
                 }
                 self.sync_network();
                 cx.emit(PresentationChange::Projects);

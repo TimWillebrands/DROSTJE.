@@ -254,6 +254,33 @@ fn every_turn_outcome_maps_to_its_own_subagent_outcome_and_report() {
 }
 
 #[test]
+fn a_failed_start_is_a_settled_failed_turn_with_a_bounded_reason() {
+    let (turn, record) = failed_start();
+    assert_eq!(record.request_id, turn);
+    assert_eq!(record.outcome, Some(SubagentOutcome::Failed));
+    assert_eq!(
+        record.settled_at.as_deref(),
+        Some(record.started_at.as_str())
+    );
+    let mut thread = child();
+    thread.subagent.as_mut().unwrap().turn = Some(record);
+    assert_eq!(
+        row(&thread, None, false, None).status,
+        RowStatus::Failed,
+        "the queued prompt does not hide the failure"
+    );
+    assert_eq!(
+        start_failure_reason(" omp was not found \n"),
+        "The Subagent's runtime could not start: omp was not found"
+    );
+    let long = start_failure_reason(&"é".repeat(10_000));
+    assert!(
+        long.len() < 8192,
+        "the reason fits the network's context bound"
+    );
+}
+
+#[test]
 fn a_live_turn_reports_once_and_a_parent_stop_reports_nothing() {
     let mut ledger = Subagents::default();
     let child = Uuid::from_u128(10);
