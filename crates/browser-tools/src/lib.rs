@@ -40,6 +40,7 @@ const LOCAL_TOOLS: [&str; 5] = [
     "network",
     "subagents",
 ];
+const PARENT_ONLY_TOOL: &str = "subagents";
 pub const MAX_REMOTE_ARTIFACT: usize = 2 * 1024 * 1024;
 const TOOL_SPECS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -111,21 +112,40 @@ fn instructions(remote: bool, parent: Option<Uuid>) -> String {
 fn subagent_child_instructions(parent: Uuid) -> String {
     format!(
         "Subagent\n\
-         - You are a Subagent of Conversation {parent}, your parent. Do the task yourself in this Conversation; start no Subagents (subagents action=spawn is refused).\n\
+         - You are a Subagent of Conversation {parent}, your parent. Do the task yourself in this Conversation; you cannot start Subagents.\n\
          - Your final message is your report: when your turn ends, DROSTJE sends it to your parent with how the turn ended. Make it self-contained: what you did, results, files changed and open problems. Do not also send it over the network.\n\
          - Follow-up work from your parent arrives as network messages; each turn reports the same way."
     )
 }
 
-fn tool_names(harness: &str, remote: bool) -> String {
+fn offered_tools(remote: bool, child: bool) -> Vec<&'static str> {
+    let tools: &[&str] = if remote { &REMOTE_TOOLS } else { &LOCAL_TOOLS };
+    tools
+        .iter()
+        .copied()
+        .filter(|tool| !child || *tool != PARENT_ONLY_TOOL)
+        .collect()
+}
+
+fn offer_only(specs: &mut Value, offered: &[&str]) -> Result<()> {
+    specs
+        .as_array_mut()
+        .context("Tool catalog must be an array")?
+        .retain(|spec| offered.iter().any(|name| spec["name"] == *name));
+    Ok(())
+}
+
+fn tool_names(harness: &str, remote: bool, child: bool) -> String {
     let (lead, prefix) = match harness {
         "claude-code" => ("Claude Code tool names", "mcp__drostje__"),
         "opencode" => ("OpenCode tool names", "drostje_"),
         "codex" => ("Codex tools (drostje MCP server)", ""),
         _ => return String::new(),
     };
-    let tools: &[&str] = if remote { &REMOTE_TOOLS } else { &LOCAL_TOOLS };
-    let names: Vec<String> = tools.iter().map(|tool| format!("{prefix}{tool}")).collect();
+    let names: Vec<String> = offered_tools(remote, child)
+        .iter()
+        .map(|tool| format!("{prefix}{tool}"))
+        .collect();
     let Some((last, rest)) = names.split_last() else {
         return String::new();
     };
@@ -261,7 +281,7 @@ impl BrowserToolServer {
         }));
         let mut specs: Value = serde_json::from_str(TOOL_SPECS)?;
         if remote {
-            remote_specs(&mut specs)?;
+            offer_only(&mut specs, &REMOTE_TOOLS)?;
         }
         let specs = Arc::new(specs);
         for index in 0..HTTP_WORKERS {
@@ -346,14 +366,6 @@ impl BrowserToolServer {
     }
 }
 
-fn remote_specs(specs: &mut Value) -> Result<()> {
-    specs
-        .as_array_mut()
-        .context("Tool catalog must be an array")?
-        .retain(|spec| REMOTE_TOOLS.iter().any(|name| spec["name"] == *name));
-    Ok(())
-}
-
 type HarnessLaunch = (Vec<std::ffi::OsString>, Vec<(&'static str, String)>);
 
 pub fn configure_harness(
@@ -364,7 +376,8 @@ pub fn configure_harness(
 ) -> Option<String> {
     let config = config?;
     let instructions = instructions(config.remote, config.parent);
-    let names = tool_names(harness, config.remote);
+    let child = config.parent.is_some();
+    let names = tool_names(harness, config.remote, child);
     let url = match config.parent {
         Some(parent) => format!(
             "{}/mcp/{}/{}/{parent}",
@@ -468,9 +481,9 @@ pub fn configure_harness(
                     std::fs::write(directory.join(name), contents)
                         .with_context(|| format!("Install browser tool extension {name}"))?;
                 }
-                if config.remote {
+                if config.remote || child {
                     let mut specs: Value = serde_json::from_str(TOOL_SPECS)?;
-                    remote_specs(&mut specs)?;
+                    offer_only(&mut specs, &offered_tools(config.remote, child))?;
                     std::fs::write(directory.join("tools.json"), serde_json::to_vec(&specs)?)?;
                 }
                 Ok((
@@ -818,12 +831,26 @@ fn handle_mcp(
                 "serverInfo":{"name":"drostje-browser","version":env!("CARGO_PKG_VERSION")},"instructions":instructions(transport.remote, parent)})
         }
         "ping" => json!({}),
+        "tools/list" if parent.is_some() => {
+            let mut specs = specs.clone();
+            if let Err(error) = offer_only(&mut specs, &offered_tools(transport.remote, true)) {
+                return HttpResponse::json(
+                    200,
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":format!("{error:#}")}}),
+                );
+            }
+            json!({"tools":specs})
+        }
         "tools/list" => json!({"tools":specs}),
         "tools/call" => {
             let result = body["params"]["name"]
                 .as_str()
                 .context("Missing tool name")
                 .and_then(|name| {
+                    ensure!(
+                        parent.is_none() || name != PARENT_ONLY_TOOL,
+                        "Subagents cannot start, list or stop Subagents"
+                    );
                     execute_tool(
                         ToolCall {
                             thread,
@@ -2164,6 +2191,32 @@ mod tests {
         assert!(child.starts_with(LOCAL_INSTRUCTIONS));
         assert!(child.contains(INSTRUCTIONS) && child.contains(KIT_REFERENCE));
 
+        let child_tools = post(
+            &local,
+            &child_path,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        );
+        let child_names: Vec<&str> = child_tools["result"]["tools"]
+            .as_array()
+            .context("a Subagent's tool list")?
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(
+            child_names,
+            ["show_artifact", "browser", "network", "complete_artifact"]
+        );
+        let refused = post(
+            &local,
+            &child_path,
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"subagents","arguments":{"action":"list"}}}),
+        );
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert!(local.requests().is_empty(), "a refused call reaches no app");
+
+        let normal_path = claude_mcp_path(&local, &directory, thread, token, None, false)?;
+        assert_eq!(normal_path, format!("/mcp/{thread}/{token}"));
         let requests = local.requests();
         let worker = thread::spawn(move || {
             let request = requests.recv_blocking().unwrap();
@@ -2175,15 +2228,12 @@ mod tests {
         });
         let listed = post(
             &local,
-            &child_path,
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            &normal_path,
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
                 "params":{"name":"subagents","arguments":{"action":"list"}}}),
         );
         assert_eq!(listed["result"]["isError"], false, "{listed}");
         worker.join().unwrap();
-
-        let normal_path = claude_mcp_path(&local, &directory, thread, token, None, false)?;
-        assert_eq!(normal_path, format!("/mcp/{thread}/{token}"));
         let normal = initialized_instructions(&local, &normal_path);
         assert!(normal.contains(SUBAGENT_INSTRUCTIONS));
         assert!(!normal.contains("You are a Subagent"));
@@ -2685,8 +2735,10 @@ mod tests {
             assert_eq!(names, REMOTE_TOOLS);
         }
         for harness in ["claude-code", "codex", "opencode"] {
-            assert!(!tool_names(harness, true).contains("subagents"));
-            assert!(tool_names(harness, false).contains("subagents"));
+            assert!(!tool_names(harness, true, false).contains("subagents"));
+            assert!(tool_names(harness, false, false).contains("subagents"));
+            assert!(!tool_names(harness, false, true).contains("subagents"));
+            assert!(tool_names(harness, false, true).contains("network"));
         }
         std::fs::remove_dir_all(&directory)?;
         Ok(())
@@ -2785,7 +2837,11 @@ mod tests {
                 "You are a Subagent of Conversation {parent}, your parent."
             )));
             assert!(prompt.contains("Do the task yourself"));
-            assert!(prompt.contains("start no Subagents"));
+            assert!(prompt.contains("you cannot start Subagents"));
+            assert!(
+                !prompt.contains("subagents"),
+                "a Subagent is not offered the subagents tool"
+            );
             assert!(prompt.contains("Your final message is your report"));
             assert!(
                 !prompt.contains(SUBAGENT_INSTRUCTIONS),
@@ -2793,6 +2849,24 @@ mod tests {
             );
             assert!(prompt.contains(INSTRUCTIONS));
         }
+        let mut omp = Command::new("omp");
+        assert_eq!(
+            configure_harness(&mut omp, "omp", &directory, Some(&config)),
+            None
+        );
+        let installed: Value = serde_json::from_slice(&std::fs::read(
+            directory.join("browser-tools").join("tools.json"),
+        )?)?;
+        let names: Vec<&str> = installed
+            .as_array()
+            .context("installed catalog")?
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["show_artifact", "browser", "network", "complete_artifact"]
+        );
         let parentless = instructions(false, None);
         assert!(!parentless.contains("You are a Subagent"));
         std::fs::remove_dir_all(&directory)?;
