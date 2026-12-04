@@ -1,8 +1,5 @@
-use super::{edges::Edges, rain::noise};
+use super::{edges::Edges, rain::noise, tuning::Rain};
 use std::{collections::VecDeque, ops::Range};
-
-pub(super) const TRAIL: usize = 12;
-const SPACING: usize = 36;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Heading {
@@ -68,27 +65,39 @@ fn step(
     }
 }
 
-pub(super) fn path(edges: &Edges, rows: usize, start: usize, steps: usize) -> Vec<Cell> {
-    let mut trail: VecDeque<Option<Cell>> = VecDeque::with_capacity(TRAIL + 2);
+pub(super) fn path(
+    edges: &Edges,
+    rows: usize,
+    start: usize,
+    steps: usize,
+    length: usize,
+) -> Vec<Cell> {
+    let mut trail: VecDeque<Option<Cell>> = VecDeque::with_capacity(length + 2);
     let mut now = Some(((start, 0), Heading::Falling));
     trail.push_back(Some((start, 0)));
     for _ in 0..steps {
         now = now.and_then(|(cell, heading)| step(edges, rows, cell, heading));
         trail.push_back(now.map(|(cell, _)| cell));
-        if trail.len() > TRAIL + 1 {
+        if trail.len() > length + 1 {
             trail.pop_front();
         }
     }
     trail.into_iter().flatten().collect()
 }
 
-pub(super) fn trails(edges: &Edges, span: Range<usize>, rows: usize, tick: u64) -> Vec<Vec<Cell>> {
+pub(super) fn trails(
+    edges: &Edges,
+    span: Range<usize>,
+    rows: usize,
+    tick: u64,
+    rain: Rain,
+) -> Vec<Vec<Cell>> {
     let width = span.len();
     if width == 0 || rows == 0 {
         return Vec::new();
     }
     let lifetime = (rows * 2 + width) as u64;
-    (0..(width / SPACING).max(1) as u64)
+    (0..rain.tracers(width) as u64)
         .filter_map(|tracer| {
             let period = lifetime + noise(tracer, 1, 0) % lifetime;
             let shifted = tick + noise(tracer, 2, 0) % period;
@@ -96,7 +105,7 @@ pub(super) fn trails(edges: &Edges, span: Range<usize>, rows: usize, tick: u64) 
             (age < lifetime).then(|| {
                 let start =
                     span.start + (noise(tracer, shifted / period, 4) % width as u64) as usize;
-                path(edges, rows, start, age as usize)
+                path(edges, rows, start, age as usize, rain.trail())
             })
         })
         .filter(|trail| !trail.is_empty())
@@ -105,11 +114,12 @@ pub(super) fn trails(edges: &Edges, span: Range<usize>, rows: usize, tick: u64) 
 
 #[cfg(test)]
 mod tests {
-    use super::{Edges, TRAIL, path, trails};
-    use crate::ui::conversation::cootje::rain::noise;
+    use super::{Edges, Rain, path, trails};
+    use crate::ui::conversation::cootje::{rain::noise, tuning::RainKnob};
 
     const COLUMNS: usize = 40;
     const ROWS: usize = 30;
+    const TRAIL: usize = 12;
 
     fn edges(marked: impl Fn(usize, usize) -> bool) -> Edges {
         let marks: Vec<bool> = (0..ROWS)
@@ -122,7 +132,7 @@ mod tests {
     fn whole(edges: &Edges, start: usize) -> Vec<(usize, usize)> {
         let mut cells = Vec::new();
         for steps in 0..ROWS * COLUMNS {
-            let trail = path(edges, ROWS, start, steps);
+            let trail = path(edges, ROWS, start, steps, TRAIL);
             match trail.last() {
                 Some(&head) if trail.len() == steps.min(TRAIL) + 1 => cells.push(head),
                 _ => break,
@@ -135,7 +145,7 @@ mod tests {
     fn without_edges_a_drop_falls_straight_through_and_leaves() {
         let run = whole(&edges(|_, _| false), 7);
         assert_eq!(run, (0..ROWS).map(|row| (7, row)).collect::<Vec<_>>());
-        assert!(path(&edges(|_, _| false), ROWS, 7, ROWS + TRAIL + 3).is_empty());
+        assert!(path(&edges(|_, _| false), ROWS, 7, ROWS + TRAIL + 3, TRAIL).is_empty());
     }
 
     #[test]
@@ -200,8 +210,11 @@ mod tests {
         let mut busiest = 0;
         let mut seen = 0;
         for tick in 0..2000 {
-            let now = trails(&outline, 0..COLUMNS * 3, ROWS, tick);
-            assert_eq!(now, trails(&outline, 0..COLUMNS * 3, ROWS, tick));
+            let now = trails(&outline, 0..COLUMNS * 3, ROWS, tick, Rain::default());
+            assert_eq!(
+                now,
+                trails(&outline, 0..COLUMNS * 3, ROWS, tick, Rain::default())
+            );
             busiest = busiest.max(now.len());
             seen += now.len();
             for trail in now {
@@ -212,6 +225,28 @@ mod tests {
             busiest <= 3 && seen > 0,
             "{busiest} at once, {seen} in total"
         );
-        assert!(trails(&outline, 0..0, ROWS, 5).is_empty());
+        assert!(trails(&outline, 0..0, ROWS, 5, Rain::default()).is_empty());
+    }
+
+    #[test]
+    fn the_tracing_chance_and_trail_length_come_from_the_rain_settings() {
+        let outline = edges(|column, row| row == 12 || column == 20);
+        let busiest = |rain: Rain| {
+            (0..600)
+                .map(|tick| trails(&outline, 0..COLUMNS * 3, ROWS, tick, rain).len())
+                .max()
+                .unwrap_or(0)
+        };
+        let off = Rain::default().with(RainKnob::TracerChance, 0.);
+        assert_eq!(busiest(off), 0, "a zero chance leaves every drop falling");
+        let often = Rain::default().with(RainKnob::TracerChance, 20.);
+        assert!(busiest(often) > busiest(Rain::default()));
+
+        let short = Rain::default().with(RainKnob::TracerTrail, 3.);
+        for tick in 0..600 {
+            for trail in trails(&outline, 0..COLUMNS * 3, ROWS, tick, short) {
+                assert!(trail.len() <= 4, "tick {tick}: {trail:?}");
+            }
+        }
     }
 }

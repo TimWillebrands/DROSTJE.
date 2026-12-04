@@ -5,8 +5,10 @@ mod poses;
 mod rain;
 mod scene;
 mod tracers;
+mod tuning;
 
 pub(in crate::ui) use poses::Pose;
+pub(in crate::ui) use tuning::{RAIN_SETTING, Rain, RainKnob};
 
 use crate::ui::theme;
 use gpui_kit::{component::ActiveTheme, *};
@@ -82,6 +84,7 @@ struct Look {
     pale: Hsla,
     polarity: Polarity,
     upper_share: Option<f32>,
+    rain: Rain,
 }
 
 #[derive(Clone, Copy)]
@@ -244,7 +247,7 @@ fn paint(
         };
         match moment {
             Moment::Held(_) => plate.hold(&mut put),
-            Moment::Raining { tick, gain, .. } => plate.rain(tick, gain, &mut put),
+            Moment::Raining { tick, gain, .. } => plate.rain(tick, gain, look.rain, &mut put),
         }
     });
 }
@@ -261,13 +264,15 @@ fn backdrop(look: Look, poses: Arc<Poses>, moment: Moment) -> impl IntoElement {
 pub(in crate::ui) struct Cootje {
     entrance: Pose,
     upper_share: Option<f32>,
+    rain: Rain,
 }
 
 impl Cootje {
-    pub(in crate::ui) fn new(entrance: Pose) -> Self {
+    pub(in crate::ui) fn new(entrance: Pose, rain: Rain) -> Self {
         Self {
             entrance,
             upper_share: None,
+            rain,
         }
     }
 
@@ -293,6 +298,7 @@ impl RenderOnce for Cootje {
             pale: cx.theme().foreground,
             polarity,
             upper_share: self.upper_share,
+            rain: self.rain,
         };
         let entrance = self.entrance;
         let stage = div().debug_selector(|| "cootje".into()).size_full();
@@ -356,7 +362,7 @@ mod tests {
 
 #[cfg(all(test, feature = "runtime-qa"))]
 mod window_tests {
-    use super::{Build, Cootje, FPS, Pose};
+    use super::{Build, Cootje, FPS, Pose, Rain};
     use gpui_kit::{
         AppContext, Context, IntoElement, ParentElement, Render, Styled, TestAppContext,
         VisualTestContext, Window, WindowHandle, component::Root, div, px,
@@ -367,7 +373,10 @@ mod window_tests {
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.0.set(self.0.get() + 1);
-            div().w(px(900.)).h(px(700.)).child(Cootje::new(Pose::Wave))
+            div()
+                .w(px(900.))
+                .h(px(700.))
+                .child(Cootje::new(Pose::Wave, Rain::default()))
         }
     }
 

@@ -4,12 +4,11 @@ use super::{
     field::Touch,
     poses::{Poses, Shot},
     rain::{self, Fall},
-    tracers::{self, TRAIL},
+    tracers,
+    tuning::Rain,
 };
 use std::ops::Range;
 
-const GHOST: u32 = 160;
-const OPEN_SKY: u32 = 100;
 const LIFT: u32 = 190;
 const HOT_ABOVE: u32 = 170;
 const RIM: u32 = 150;
@@ -95,15 +94,16 @@ pub(super) fn held(shade: Shade) -> Option<(u8, u8)> {
     (u32::from(shade.glow) >= FAINTEST).then_some((shade.glow, shade.pale))
 }
 
-pub(super) fn lit(shade: Shade, fall: Fall, gain: u8) -> Option<(u8, u8)> {
+pub(super) fn lit(shade: Shade, fall: Fall, gain: u8, tuning: Rain) -> Option<(u8, u8)> {
+    let ghost = tuning.ghost();
     let gain = u32::from(gain);
     let (open, lingering) = (
         u32::from(fall.open) * gain / 255,
         u32::from(fall.lingering) * gain / 255,
     );
     let cover = u32::from(shade.cover);
-    let sky = open * OPEN_SKY / 255 * (255 - cover) / 255;
-    let figure = u32::from(shade.glow) * (GHOST + (255 - GHOST) * lingering / 255) / 255;
+    let sky = open * tuning.open_sky() / 255 * (255 - cover) / 255;
+    let figure = u32::from(shade.glow) * (ghost + (255 - ghost) * lingering / 255) / 255;
     if fall.head && gain > 0 {
         let flash = (160 + cover * 95 / 255) * gain / 255;
         return Some((flash.max(sky + figure).min(255) as u8, 255));
@@ -188,17 +188,20 @@ impl Stage {
 }
 
 impl Plate {
-    fn sparks(&self, tick: u64) -> Vec<(usize, (u8, u8))> {
+    fn sparks(&self, tick: u64, tuning: Rain) -> Vec<(usize, (u8, u8))> {
         let stage = self.stage;
+        let trail = tuning.trail();
         let mut sparks: Vec<(usize, (u8, u8))> =
-            tracers::trails(&self.edges, stage.span(), stage.rows, tick)
+            tracers::trails(&self.edges, stage.span(), stage.rows, tick, tuning)
                 .into_iter()
-                .flat_map(|trail| {
-                    trail
+                .flat_map(|cells| {
+                    cells
                         .into_iter()
                         .rev()
                         .enumerate()
-                        .map(move |(age, (column, row))| (column * stage.rows + row, spark_at(age)))
+                        .map(move |(age, (column, row))| {
+                            (column * stage.rows + row, spark_at(age, trail))
+                        })
                 })
                 .collect();
         sparks.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
@@ -225,18 +228,24 @@ impl Plate {
         }
     }
 
-    pub(super) fn rain(&self, tick: u64, gain: u8, mut put: impl FnMut(usize, usize, Ink)) {
+    pub(super) fn rain(
+        &self,
+        tick: u64,
+        gain: u8,
+        tuning: Rain,
+        mut put: impl FnMut(usize, usize, Ink),
+    ) {
         let Stage { columns, rows, .. } = self.stage;
-        let sparks = self.sparks(tick);
+        let sparks = self.sparks(tick, tuning);
         let mut next_spark = sparks.iter().peekable();
         for column in 0..columns {
-            let streams = rain::streams(column, rows, tick);
+            let streams = rain::streams(column, rows, tick, tuning);
             for row in 0..rows {
                 let spark = next_spark
                     .next_if(|&&(ix, _)| ix == column * rows + row)
                     .map_or((0, 0), |&(_, spark)| spark);
                 let fall = rain::fall(&streams, row);
-                let drop = lit(self.shades[row * columns + column], fall, gain);
+                let drop = lit(self.shades[row * columns + column], fall, gain, tuning);
                 if let Some((strength, white)) = sparkle(drop, spark, gain) {
                     let glyph = rain::glyph(column, row, tick, strength);
                     put(
@@ -258,15 +267,13 @@ fn edge_signal(touch: Touch) -> u8 {
     (u32::from(touch.covered) * (77 + u32::from(touch.lit) * 178 / 255) / 255) as u8
 }
 
-fn spark_at(age: usize) -> (u8, u8) {
+fn spark_at(age: usize, trail: usize) -> (u8, u8) {
     if age == 0 {
         return (255, 255);
     }
-    let left = TRAIL.saturating_sub(age) as u32;
-    (
-        (40 + 200 * left / TRAIL as u32) as u8,
-        (220 * left / TRAIL as u32) as u8,
-    )
+    let trail = trail.max(1) as u32;
+    let left = trail.saturating_sub(age as u32);
+    ((40 + 200 * left / trail) as u8, (220 * left / trail) as u8)
 }
 
 fn sparkle(drop: Option<(u8, u8)>, (spark, hot): (u8, u8), gain: u8) -> Option<(u8, u8)> {
@@ -280,15 +287,12 @@ fn sparkle(drop: Option<(u8, u8)>, (spark, hot): (u8, u8), gain: u8) -> Option<(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        FAINTEST, FEWEST_ROWS, GHOST, OPEN_SKY, Polarity, Shade, Stage, edge_signal, held, lit,
-        spark_at, sparkle,
-    };
+    use super::{FAINTEST, FEWEST_ROWS, Polarity, Rain, Shade, Stage, edge_signal, held, sparkle};
     use crate::ui::conversation::cootje::{
         field::Touch,
         poses::{Pose, Poses, Shot},
         rain::Fall,
-        tracers::TRAIL as SPARK_TRAIL,
+        tuning::RainKnob,
     };
     use std::sync::LazyLock;
 
@@ -336,8 +340,18 @@ mod tests {
         lingering: 255,
     };
 
+    const SPARK_TRAIL: usize = 12;
+
     fn dark(touch: Touch) -> Shade {
         Shade::of(touch, DARK)
+    }
+
+    fn lit(shade: Shade, fall: Fall, gain: u8) -> Option<(u8, u8)> {
+        super::lit(shade, fall, gain, Rain::default())
+    }
+
+    fn spark_at(age: usize) -> (u8, u8) {
+        super::spark_at(age, SPARK_TRAIL)
     }
 
     #[test]
@@ -349,7 +363,10 @@ mod tests {
             "code only lingers on the figure"
         );
         let (strength, white) = lit(dark(SKY), TRAIL, 255).expect("a lit cell");
-        assert_eq!((u32::from(strength), white), (128 * OPEN_SKY / 255, 0));
+        assert_eq!(
+            (u32::from(strength), white),
+            (128 * Rain::default().open_sky() / 255, 0)
+        );
         let (flash, white) = lit(dark(SKY), HEAD, 255).expect("a head");
         assert!(flash > strength && white == 255);
         assert_eq!(lit(dark(SKY), HEAD, 0), None, "rain fades in from nothing");
@@ -361,7 +378,10 @@ mod tests {
         let (lingering, _) = lit(dark(BODY), LINGERING, 255).expect("lingering code");
         let (fresh, _) = lit(dark(BODY), TRAIL, 255).expect("fresh code");
         let (still, _) = held(dark(BODY)).expect("the still figure");
-        assert_eq!(u32::from(ghost), u32::from(still) * GHOST / 255);
+        assert_eq!(
+            u32::from(ghost),
+            u32::from(still) * Rain::default().ghost() / 255
+        );
         assert!(ghost < lingering && lingering < fresh && fresh <= still);
         assert!(
             ghost > lit(dark(SKY), TRAIL, 255).expect("open rain").0,
@@ -455,7 +475,7 @@ mod tests {
 
         let (mut lowest, mut widest, mut inside, mut outside) = (0, 0, 0u64, 0u64);
         for tick in 0..120 {
-            plate.rain(tick, 255, |column, row, ink| {
+            plate.rain(tick, 255, Rain::default(), |column, row, ink| {
                 assert!(column < stage.columns && row < stage.rows);
                 assert!(ink.glyph.is_ascii_graphic());
                 lowest = lowest.max(row);
@@ -483,7 +503,9 @@ mod tests {
         let plate = Stage::new(60, 30, ASPECT, None).plate(&POSES, Shot::Hold(Pose::Cheer), DARK);
         for tick in [0, 17, 400] {
             let mut cells = Vec::new();
-            plate.rain(tick, 255, |column, row, _| cells.push((column, row)));
+            plate.rain(tick, 255, Rain::default(), |column, row, _| {
+                cells.push((column, row))
+            });
             assert!(
                 cells.windows(2).all(|pair| pair[0] < pair[1]),
                 "tick {tick}"
@@ -538,7 +560,7 @@ mod tests {
         let plate = stage.plate(&POSES, Shot::Hold(Pose::Scribe), DARK);
         let (mut busiest, mut sideways) = (0, 0);
         for tick in 0..600 {
-            let sparks = plate.sparks(tick);
+            let sparks = plate.sparks(tick, Rain::default());
             let heads = sparks
                 .iter()
                 .filter(|(_, spark)| *spark == spark_at(0))
@@ -572,5 +594,27 @@ mod tests {
             wave,
             stage.plate(&POSES, Shot::Hold(Pose::Wave), Polarity::InkOnPaper)
         );
+    }
+
+    #[test]
+    fn brightness_settings_dim_the_sky_and_the_dry_figure() {
+        let tuned = |knob, value| Rain::default().with(knob, value);
+        let sky = |rain| super::lit(dark(SKY), TRAIL, 255, rain).map_or(0, |(s, _)| s);
+        assert_eq!(sky(tuned(RainKnob::SkyBrightness, 0.)), 0);
+        assert!(sky(tuned(RainKnob::SkyBrightness, 100.)) > sky(Rain::default()));
+
+        let dry = |rain| super::lit(dark(BODY), DRY, 255, rain).map_or(0, |(s, _)| s);
+        let (still, _) = held(dark(BODY)).expect("the still figure");
+        assert_eq!(dry(tuned(RainKnob::MascotBrightness, 100.)), still);
+        assert!(dry(tuned(RainKnob::MascotBrightness, 10.)) < dry(Rain::default()));
+    }
+
+    #[test]
+    fn a_longer_tracer_trail_fades_more_slowly() {
+        for age in 1..6 {
+            assert!(super::spark_at(age, 30).0 > super::spark_at(age, 6).0);
+        }
+        assert_eq!(super::spark_at(0, 1), (255, 255));
+        assert_eq!(super::spark_at(1, 1), (40, 0));
     }
 }
