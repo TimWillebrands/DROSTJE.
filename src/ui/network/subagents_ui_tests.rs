@@ -309,6 +309,21 @@ fn subagents_render_every_state_and_enter_opens_the_selected_child(cx: &mut Test
                 );
             }
             assert!(window.find(format!("stop-subagent-{running}")).visible());
+            let elapsed_right = |id: ThreadId| window.find(format!("subagent-elapsed-{id}")).bounds().right();
+            let column = elapsed_right(running);
+            for id in [queued, completed, failed, stopped, unknown] {
+                assert_eq!(
+                    elapsed_right(id),
+                    column,
+                    "elapsed for {id} lines up with the running row's elapsed"
+                );
+            }
+            let stop = window.find(format!("stop-subagent-{running}")).bounds();
+            let row = window.find(format!("subagent-row-{running}")).bounds();
+            assert!(
+                stop.left() >= column && stop.right() <= row.right(),
+                "the Stop button sits between the elapsed column and the row's edge: {stop:?}, column ends at {column:?}, row {row:?}"
+            );
             assert!(window.try_find(format!("stop-subagent-{queued}")).is_none());
             assert!(
                 window
@@ -469,6 +484,17 @@ fn stop_runs_from_the_palette_only_for_a_running_subagent(cx: &mut TestAppContex
         matches!(runtime.try_recv(), Ok(ConversationCommand::Interrupt)),
         "Stop Subagent interrupts the child's turn"
     );
+    keys(cx, &f, "shift-g");
+    cx.update_window(f.window, |_, window, cx| {
+        window.click(format!("stop-subagent-{running}"), cx)
+    })
+    .unwrap();
+    frames(cx, &f);
+    assert_eq!(selected_row(cx, &f), Some(running));
+    assert!(
+        matches!(runtime.try_recv(), Ok(ConversationCommand::Interrupt)),
+        "the row's Stop button runs Stop Subagent for its own row"
+    );
 }
 
 #[gpui_kit::test]
@@ -523,5 +549,58 @@ fn the_agents_tab_opens_on_the_first_spawn_of_each_turn(cx: &mut TestAppContext)
     assert!(
         cx.read(|cx| network.read(cx).shows_subagents()),
         "the next turn's first spawn shows the Subagents again"
+    );
+}
+
+#[gpui_kit::test]
+fn a_child_thread_change_refreshes_the_subagents_without_a_state_notify(cx: &mut TestAppContext) {
+    let f = open(cx);
+    show_subagents(cx, &f);
+    let child = spawn(cx, &f, "Map the release scripts", Child::Running);
+    let network = network(cx, &f);
+    let section = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            network
+                .read(cx)
+                .subagents
+                .read(cx)
+                .delegate()
+                .list
+                .position(child)
+                .map(|(section, _)| section)
+        })
+    };
+    assert_eq!(section(cx), Some(Section::Running));
+    f.state.update(cx, |state, _| {
+        state.active_threads.remove(&child);
+        let mut thread = state
+            .snapshot
+            .threads
+            .iter()
+            .find(|thread| thread.id == child)
+            .unwrap()
+            .clone();
+        let turn = thread
+            .subagent
+            .as_mut()
+            .and_then(|link| link.turn.as_mut())
+            .unwrap();
+        turn.settled_at = Some(crate::platform::now());
+        turn.outcome = Some(SubagentOutcome::Completed);
+        state.save_thread(thread);
+    });
+    frames(cx, &f);
+    assert_eq!(
+        section(cx),
+        Some(Section::Running),
+        "nothing else refreshes the panel in this test"
+    );
+    f.state
+        .update(cx, |_, cx| cx.emit(PresentationChange::Thread(child)));
+    frames(cx, &f);
+    assert_eq!(
+        section(cx),
+        Some(Section::Earlier),
+        "the child's Thread change alone moves its row to Earlier"
     );
 }

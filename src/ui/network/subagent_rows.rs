@@ -257,39 +257,43 @@ impl ListDelegate for SubagentRows {
             .accessibility_label(format!("{}, {}", title(&row), status_label(row.status)))
             .child(
                 v_flex()
-                    .min_w_0()
-                    .flex_1()
+                    .w_0()
+                    .min_w_full()
                     .gap_0p5()
                     .child(first)
                     .child(second),
             );
-        if !row.status.running() {
-            return Some(item);
-        }
+        let running = row.status.running();
         let (owner, parent, list) = (self.owner.clone(), self.parent, cx.entity().downgrade());
         Some(item.suffix(move |_, _| {
+            let slot = div().flex_shrink_0().size_5();
+            if !running {
+                return slot;
+            }
             let (owner, list) = (owner.clone(), list.clone());
-            Button::new(SharedString::from(format!("stop-subagent-{id}")))
-                .ghost()
-                .xsmall()
-                .icon(IconName::Square)
-                .tab_stop(false)
-                .tooltip_with_action(
-                    Command::StopSubagent.label(),
-                    &StopSubagent,
-                    Some(LIST_CONTEXT),
-                )
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    let _ = list.update(cx, |list, cx| {
-                        if let Some((section, row)) = list.delegate().list.position(id) {
-                            list.delegate_mut().list.select(section, row);
-                            let path = list.delegate().selected_path();
-                            list.set_selected_index(path, window, cx);
-                        }
-                    });
-                    Self::run(&owner, parent, Command::StopSubagent, window, cx);
-                })
+            slot.child(
+                Button::new(SharedString::from(format!("stop-subagent-{id}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Square)
+                    .tab_stop(false)
+                    .tooltip_with_action(
+                        Command::StopSubagent.label(),
+                        &StopSubagent,
+                        Some(LIST_CONTEXT),
+                    )
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let _ = list.update(cx, |list, cx| {
+                            if let Some((section, row)) = list.delegate().list.position(id) {
+                                list.delegate_mut().list.select(section, row);
+                                let path = list.delegate().selected_path();
+                                list.set_selected_index(path, window, cx);
+                            }
+                        });
+                        Self::run(&owner, parent, Command::StopSubagent, window, cx);
+                    }),
+            )
         }))
     }
 

@@ -55,3 +55,6 @@ fn mono(cx: &App) -> Div {
         .text_size(cx.theme().mono_font_size)
         .whitespace_normal()
 }
+
+#[cfg(all(test, feature = "runtime-qa"))]
+mod status_row_tests;
