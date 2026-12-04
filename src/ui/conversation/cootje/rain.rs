@@ -18,10 +18,10 @@ pub(super) struct Fall {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Stream {
-    speed: u64,
+    head: u64,
     length: u64,
+    linger: u64,
     cycle: u64,
-    offset: u64,
 }
 
 fn mix(value: u64) -> u64 {
@@ -30,27 +30,34 @@ fn mix(value: u64) -> u64 {
     value ^ (value >> 31)
 }
 
-fn noise(a: u64, b: u64, c: u64) -> u64 {
+pub(super) fn noise(a: u64, b: u64, c: u64) -> u64 {
     mix(mix(mix(a.wrapping_add(0x9e37_79b9_7f4a_7c15)) ^ b) ^ c)
+}
+
+fn scatter(a: u64, b: u64, c: u64) -> u64 {
+    mix(a.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ b.wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+        ^ c.wrapping_mul(0x1656_67b1_9e37_79f9))
 }
 
 pub(super) fn glyph(column: usize, row: usize, tick: u64, weight: u8) -> u8 {
     let (column, row) = (column as u64, row as u64);
-    let turn = (tick + noise(column, row, 0) % GLYPH_TICKS) / GLYPH_TICKS;
+    let turn = (tick + scatter(column, row, 0) % GLYPH_TICKS) / GLYPH_TICKS;
     let lightest = u64::from(weight) * (RANKED.len() as u64 - GLYPH_SPREAD) / 255;
-    RANKED[(lightest + noise(column, row, turn + 1) % GLYPH_SPREAD) as usize]
+    RANKED[(lightest + scatter(column, row, turn + 1) % GLYPH_SPREAD) as usize]
 }
 
-pub(super) fn streams(column: usize, rows: usize) -> [Stream; STREAMS] {
+pub(super) fn streams(column: usize, rows: usize, tick: u64) -> [Stream; STREAMS] {
     std::array::from_fn(|stream| {
         let roll = |salt: u64| noise(column as u64, stream as u64, salt);
         let length = SHORTEST + roll(1) % LENGTH_SPREAD;
         let cycle = rows as u64 + length + roll(2) % (rows as u64 + 1);
+        let speed = SLOWEST + roll(3) % SPEED_SPREAD;
         Stream {
-            speed: SLOWEST + roll(3) % SPEED_SPREAD,
+            head: (tick * speed / UNIT + roll(4) % cycle) % cycle,
             length,
+            linger: (length * LINGER).min(cycle - 1),
             cycle,
-            offset: roll(4) % cycle,
         }
     })
 }
@@ -60,26 +67,31 @@ fn fade(depth: u64, length: u64) -> u8 {
 }
 
 impl Stream {
-    fn fall(self, row: usize, tick: u64) -> Fall {
-        let head = (tick * self.speed / UNIT + self.offset) % self.cycle;
-        let depth = (head + self.cycle - row as u64 % self.cycle) % self.cycle;
+    fn fall(self, row: usize) -> Fall {
+        let row = row as u64 % self.cycle;
+        let depth = if self.head >= row {
+            self.head - row
+        } else {
+            self.head + self.cycle - row
+        };
+        if depth >= self.linger {
+            return Fall::default();
+        }
         Fall {
             head: depth == 0,
             open: fade(depth, self.length),
-            lingering: fade(depth, (self.length * LINGER).min(self.cycle - 1)),
+            lingering: fade(depth, self.linger),
         }
     }
 }
 
-pub(super) fn fall(streams: &[Stream; STREAMS], row: usize, tick: u64) -> Fall {
-    streams
-        .iter()
-        .map(|stream| stream.fall(row, tick))
-        .fold(Fall::default(), |wet, fall| Fall {
-            head: wet.head || fall.head,
-            open: wet.open.max(fall.open),
-            lingering: wet.lingering.max(fall.lingering),
-        })
+pub(super) fn fall(streams: &[Stream; STREAMS], row: usize) -> Fall {
+    let [first, second] = streams.map(|stream| stream.fall(row));
+    Fall {
+        head: first.head || second.head,
+        open: first.open.max(second.open),
+        lingering: first.lingering.max(second.lingering),
+    }
 }
 
 #[cfg(test)]
@@ -94,11 +106,11 @@ mod tests {
     fn every_column_rains_part_of_the_time_and_code_lingers_longer_than_it_falls() {
         let (mut open, mut lingering) = (0, 0);
         for column in 0..COLUMNS {
-            let streams = streams(column, ROWS);
             let mut lit = 0;
             for tick in 0..TICKS {
+                let streams = streams(column, ROWS, tick);
                 for row in 0..ROWS {
-                    let fall = fall(&streams, row, tick);
+                    let fall = fall(&streams, row);
                     assert!(fall.lingering >= fall.open, "column {column}");
                     lit += usize::from(fall.open > 0);
                     lingering += usize::from(fall.lingering > 0);
@@ -120,9 +132,9 @@ mod tests {
     #[test]
     fn a_stream_falls_head_first_and_fades_upwards() {
         for column in 0..COLUMNS {
-            let streams = streams(column, ROWS);
             for tick in (0..TICKS).step_by(7) {
-                let falls: Vec<_> = (0..ROWS).map(|row| fall(&streams, row, tick)).collect();
+                let streams = streams(column, ROWS, tick);
+                let falls: Vec<_> = (0..ROWS).map(|row| fall(&streams, row)).collect();
                 for (row, wet) in falls.iter().enumerate() {
                     if wet.head {
                         assert_eq!((wet.open, wet.lingering), (255, 255));
@@ -141,8 +153,7 @@ mod tests {
 
     #[test]
     fn heads_move_down_and_wrap_to_the_top() {
-        let streams = streams(3, ROWS);
-        let head = |tick| (0..ROWS).find(|&row| fall(&streams, row, tick).head);
+        let head = |tick| (0..ROWS).find(|&row| fall(&streams(3, ROWS, tick), row).head);
         let step = |tick| (head(tick), head(tick + 1));
         let moved = (0..TICKS)
             .filter(|&tick| matches!(step(tick), (Some(now), Some(next)) if next > now))
