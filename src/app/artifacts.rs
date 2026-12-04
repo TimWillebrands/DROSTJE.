@@ -366,6 +366,7 @@ impl AppState {
             .map(|queued| harness::PeerMessage {
                 reply_to: None,
                 expect_reply: false,
+                report: None,
                 id: Uuid::new_v4(),
                 sender: queued.browser,
                 sender_name: queued.title.clone(),

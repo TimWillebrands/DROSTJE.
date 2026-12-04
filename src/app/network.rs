@@ -1,6 +1,7 @@
 use super::*;
 use crate::network::{
-    Action, DeliveryBatch, DeliveryOutcome, DeliveryState, Network, NetworkSnapshot, Peer,
+    Action, DeliveryBatch, DeliveryOutcome, DeliveryState, Network, NetworkMessage,
+    NetworkSnapshot, Peer, subagents,
 };
 
 #[derive(Default)]
@@ -916,20 +917,7 @@ impl AppState {
         };
         let (admission, cancelled) = async_channel::bounded(1);
         let attempt = batch.attempt;
-        let messages = batch
-            .messages
-            .into_iter()
-            .map(|message| harness::PeerMessage {
-                id: message.id,
-                sender: message.sender,
-                sender_name: message.sender_name,
-                space: message.space,
-                body: message.body,
-                reply_to: message.reply_to,
-                expect_reply: message.expect_reply,
-                origin: harness::ContextOrigin::Peer,
-            })
-            .collect();
+        let messages = batch.messages.into_iter().map(peer_message).collect();
         let idle = !self.active_threads.contains(&thread);
         let runtime = self.runtime_network(thread, generation);
         runtime.lease = Some(DeliveryLease {
@@ -1159,6 +1147,37 @@ impl AppState {
     }
 }
 
+fn peer_message(message: NetworkMessage) -> harness::PeerMessage {
+    harness::PeerMessage {
+        id: message.id,
+        sender: message.sender,
+        sender_name: message.sender_name,
+        space: message.space,
+        body: message.body,
+        reply_to: message.reply_to,
+        expect_reply: message.expect_reply,
+        origin: harness::ContextOrigin::Peer,
+        report: message.report.map(subagent_report),
+    }
+}
+
+fn subagent_report(report: subagents::Report) -> harness::SubagentReport {
+    harness::SubagentReport {
+        turn: report.turn,
+        outcome: match report.outcome {
+            subagents::ReportOutcome::Completed => harness::SubagentReportOutcome::Completed,
+            subagents::ReportOutcome::Stopped => harness::SubagentReportOutcome::Stopped,
+            subagents::ReportOutcome::Failed { reason } => {
+                harness::SubagentReportOutcome::Failed { reason }
+            }
+            subagents::ReportOutcome::Unknown { reason } => {
+                harness::SubagentReportOutcome::Unknown { reason }
+            }
+        },
+        truncated: report.truncated,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::RuntimeDelivery;
@@ -1191,6 +1210,86 @@ mod tests {
         runtime.pause();
         assert!(cancelled.is_closed());
         assert!(!runtime.enabled);
+    }
+
+    fn saved_message(report: Option<serde_json::Value>) -> super::NetworkMessage {
+        let mut saved = serde_json::json!({
+            "id": Uuid::from_u128(1),
+            "space": Uuid::from_u128(2),
+            "sender": Uuid::from_u128(3),
+            "sender_name": "Port to Codex",
+            "body": "Ported the parser.",
+            "broadcast": false,
+            "created_at": "2026-12-04T10:00:00Z",
+            "deliveries": [],
+            "reply_to": Uuid::from_u128(4),
+            "expect_reply": true,
+        });
+        if let Some(report) = report {
+            saved["report"] = report;
+        }
+        serde_json::from_value(saved).unwrap()
+    }
+
+    #[test]
+    fn a_network_message_saved_before_reports_dispatches_as_a_plain_peer_message() {
+        let message = saved_message(None);
+        assert_eq!(message.report, None);
+        let peer = super::peer_message(message);
+        assert_eq!(peer.id, Uuid::from_u128(1));
+        assert_eq!(peer.space, Uuid::from_u128(2));
+        assert_eq!(peer.sender, Uuid::from_u128(3));
+        assert_eq!(peer.sender_name, "Port to Codex");
+        assert_eq!(peer.body, "Ported the parser.");
+        assert_eq!(peer.reply_to, Some(Uuid::from_u128(4)));
+        assert!(peer.expect_reply);
+        assert_eq!(peer.origin, crate::harness::ContextOrigin::Peer);
+        assert_eq!(peer.report, None);
+        assert!(serde_json::to_value(&peer).unwrap().get("report").is_none());
+    }
+
+    #[test]
+    fn a_network_report_maps_to_the_peer_message_report_for_every_outcome() {
+        use crate::harness::{SubagentReport, SubagentReportOutcome};
+        let turn = Uuid::from_u128(5);
+        for (outcome, expected) in [
+            (
+                serde_json::json!({"status": "completed"}),
+                SubagentReportOutcome::Completed,
+            ),
+            (
+                serde_json::json!({"status": "stopped"}),
+                SubagentReportOutcome::Stopped,
+            ),
+            (
+                serde_json::json!({"status": "failed", "reason": "Exit 1"}),
+                SubagentReportOutcome::Failed {
+                    reason: "Exit 1".into(),
+                },
+            ),
+            (
+                serde_json::json!({"status": "unknown", "reason": "Runtime stopped"}),
+                SubagentReportOutcome::Unknown {
+                    reason: "Runtime stopped".into(),
+                },
+            ),
+        ] {
+            for truncated in [false, true] {
+                let message = saved_message(Some(serde_json::json!({
+                    "turn": turn,
+                    "outcome": outcome,
+                    "truncated": truncated,
+                })));
+                assert_eq!(
+                    super::peer_message(message).report,
+                    Some(SubagentReport {
+                        turn,
+                        outcome: expected.clone(),
+                        truncated,
+                    })
+                );
+            }
+        }
     }
 
     #[cfg(feature = "runtime-qa")]

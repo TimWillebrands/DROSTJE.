@@ -3141,6 +3141,7 @@ done
                 messages: vec![PeerMessage {
                     reply_to: None,
                     expect_reply: false,
+                    report: None,
                     id: Uuid::new_v4(),
                     sender: Uuid::new_v4(),
                     sender_name: "Research peer".into(),
@@ -3259,6 +3260,58 @@ done
                 && message.space == messages[0].space && message.body == messages[0].body)
         );
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_subagent_report_reaches_omp_and_survives_the_native_echo() -> Result<()> {
+        for dialect in [Dialect::Omp, Dialect::Pi] {
+            let (mut actor, root) = test_actor(dialect)?;
+            actor.peers.ready = true;
+            actor.state = ConversationState::Running;
+            let (mut delivery, _lifetime) = peer_fixture();
+            let report = crate::SubagentReport {
+                turn: Uuid::new_v4(),
+                outcome: crate::SubagentReportOutcome::Failed {
+                    reason: "Exit 1".into(),
+                },
+                truncated: false,
+            };
+            delivery.messages[0].report = Some(report.clone());
+            let attempt = delivery.attempt;
+            let messages = delivery.messages.clone();
+            actor.deliver_peer(delivery);
+            let frame = written(&actor).pop().unwrap();
+            let encoded = frame["message"]
+                .as_str()
+                .unwrap()
+                .split_once(' ')
+                .unwrap()
+                .1;
+            let envelope: Value = serde_json::from_slice(&STANDARD.decode(encoded)?)?;
+            let content = envelope["content"].as_str().unwrap();
+            assert!(content.contains("DROSTJE's observation"));
+            assert!(content.contains(&format!(
+                "reports Subagent {} turn {}: failed, reason \"Exit 1\". The body is the complete last message.",
+                messages[0].sender, report.turn
+            )));
+            assert_eq!(envelope["messages"], serde_json::to_value(&messages)?);
+            actor
+                .frame(json!({"type":"message_start","message":peer_native(attempt, &messages)}))?;
+            assert!(actor.events.iter().any(|event| matches!(event,
+                ConversationEvent::PeerDelivery { attempt: id, outcome: PeerDeliveryOutcome::Accepted } if *id == attempt)));
+            let normalized = normalize_message(
+                &peer_native(attempt, &messages),
+                "peer",
+                &root,
+                &mut ImageCache::default(),
+            );
+            assert!(
+                matches!(&normalized.content[0], ContentBlock::PeerMessage(message)
+                if message.report.as_ref() == Some(&report))
+            );
+            fs::remove_dir_all(root)?;
+        }
         Ok(())
     }
 
