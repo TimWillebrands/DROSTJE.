@@ -1,0 +1,258 @@
+use crate::{
+    app::{AppState, Bootstrap},
+    store::Store,
+    ui::{
+        commands,
+        conversation::{RAIN_SETTING, Rain, RainKnob},
+        workspace::Workspace,
+    },
+};
+use gpui_kit::{
+    AnyWindowHandle, AppContext, Entity, Focusable, ScrollDelta, TestAppContext,
+    component::{Root, Theme, ThemeMode},
+    point, px,
+    test::TestWindowExt,
+};
+use uuid::Uuid;
+
+fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<AppState>, Entity<Workspace>) {
+    cx.dispatcher.allow_parking();
+    let directory = std::env::temp_dir().join(format!("drostje-rain-ui-{}", Uuid::new_v4()));
+    let store = Store::open(directory.join("ui")).unwrap();
+    let snapshot = smol::block_on(store.snapshot()).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::initialize(None, Some(&directory), cx);
+        commands::bind_keys(cx);
+    });
+    let state = cx.new(|cx| {
+        AppState::new(
+            Bootstrap {
+                data_dir: directory.clone(),
+                store,
+                snapshot,
+                diagnostics: Default::default(),
+                repositories: Default::default(),
+                browser_tools: None,
+            },
+            cx,
+        )
+    });
+    state.update(cx, |state, _| {
+        state.set_setting(
+            "factory_data_root",
+            serde_json::json!(directory.join("factory")),
+        );
+    });
+    let mut workspace = None;
+    let window = cx.add_window(|window, cx| {
+        let view = cx.new(|cx| Workspace::new(state.clone(), window, cx));
+        workspace = Some(view.clone());
+        let content = cx.new(|_| crate::ui::workspace::WorkspaceRoot::new(view));
+        Root::new(content, window, cx)
+    });
+    (
+        window.into(),
+        state,
+        workspace.expect("the window builds its workspace"),
+    )
+}
+
+fn open_settings(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &Entity<Workspace>) {
+    cx.dispatch_action(window, commands::Settings);
+    cx.run_until_parked();
+    render(cx, window);
+    assert!(
+        cx.read(|cx| workspace.read(cx).dialog.is_some()),
+        "Settings opens"
+    );
+}
+
+fn render(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+}
+
+fn typed(cx: &mut TestAppContext, workspace: &Entity<Workspace>, knob: RainKnob) -> String {
+    cx.read(|cx| {
+        workspace
+            .read(cx)
+            .dialog
+            .as_ref()
+            .expect("Settings is open")
+            .read(cx)
+            .value(knob.field(), cx)
+    })
+}
+
+fn type_into(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &Entity<Workspace>,
+    knob: RainKnob,
+    text: &str,
+) {
+    focus(cx, window, workspace, knob);
+    cx.simulate_keystrokes(window, "secondary-a backspace");
+    cx.update_window(window, |_, window, cx| window.input(text, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn focus(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &Entity<Workspace>,
+    knob: RainKnob,
+) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = workspace
+            .read(cx)
+            .dialog
+            .as_ref()
+            .expect("Settings is open")
+            .read(cx)
+            .fields
+            .iter()
+            .find(|field| field.key == knob.field())
+            .expect("a field per rain knob")
+            .input
+            .clone();
+        window.focus(&input.focus_handle(cx), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn dialog_error(cx: &mut TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
+    cx.read(|cx| {
+        workspace
+            .read(cx)
+            .dialog
+            .as_ref()
+            .expect("Settings is open")
+            .read(cx)
+            .error
+            .clone()
+    })
+}
+
+fn saved(cx: &mut TestAppContext, state: &Entity<AppState>) -> Rain {
+    cx.read(|cx| Rain::from_setting(state.read(cx).snapshot.settings.get(RAIN_SETTING)))
+}
+
+#[gpui_kit::test]
+fn rain_settings_are_typed_checked_and_saved_from_the_keyboard(cx: &mut TestAppContext) {
+    let (window, state, workspace) = open(cx);
+    open_settings(cx, window, &workspace);
+    for knob in RainKnob::ALL {
+        assert_eq!(
+            typed(cx, &workspace, knob),
+            knob.shown(knob.default_value())
+        );
+    }
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        cx.update_window(window, |_, window, cx| {
+            Theme::change(mode, Some(window), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("rain_tracer_chance").is_some(), "{mode:?}");
+            assert!(
+                window.try_find("restore-rain-defaults").is_some(),
+                "{mode:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    type_into(cx, window, &workspace, RainKnob::TracerChance, "30");
+    cx.simulate_keystrokes(window, "secondary-enter");
+    cx.run_until_parked();
+    render(cx, window);
+    assert!(
+        cx.read(|cx| workspace.read(cx).dialog.is_some()),
+        "an out-of-range value keeps Settings open"
+    );
+    assert_eq!(
+        dialog_error(cx, &workspace).as_deref(),
+        Some("Outline tracing chance (%) takes 0.0 to 25.0.")
+    );
+    assert_eq!(saved(cx, &state), Rain::default(), "nothing is saved");
+
+    type_into(cx, window, &workspace, RainKnob::TracerChance, "12.5");
+    render(cx, window);
+    assert_eq!(
+        dialog_error(cx, &workspace),
+        None,
+        "typing clears the field's error"
+    );
+    type_into(cx, window, &workspace, RainKnob::Speed, "200");
+    cx.simulate_keystrokes(window, "up");
+    cx.run_until_parked();
+    assert_eq!(
+        typed(cx, &workspace, RainKnob::Speed),
+        "205",
+        "Up steps by 5"
+    );
+
+    cx.simulate_keystrokes(window, "secondary-enter");
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| workspace.read(cx).dialog.is_none()),
+        "Save closes Settings"
+    );
+    let rain = saved(cx, &state);
+    assert_eq!(rain.get(RainKnob::TracerChance), 12.5);
+    assert_eq!(rain.get(RainKnob::Speed), 205.);
+    assert_eq!(rain.get(RainKnob::Linger), RainKnob::Linger.default_value());
+
+    open_settings(cx, window, &workspace);
+    assert_eq!(typed(cx, &workspace, RainKnob::TracerChance), "12.5");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.scroll(
+            "rain_speed",
+            ScrollDelta::Pixels(point(px(0.), px(-600.))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.click("restore-rain-defaults", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(typed(cx, &workspace, RainKnob::TracerChance), "2.8");
+    assert_eq!(typed(cx, &workspace, RainKnob::Speed), "100");
+    assert_eq!(
+        saved(cx, &state).get(RainKnob::Speed),
+        205.,
+        "filling in defaults waits for Save"
+    );
+    focus(cx, window, &workspace, RainKnob::Speed);
+    cx.simulate_keystrokes(window, "secondary-enter");
+    cx.run_until_parked();
+    assert_eq!(saved(cx, &state), Rain::default());
+}
+
+#[gpui_kit::test]
+fn rain_fields_are_disabled_while_storage_is_read_only(cx: &mut TestAppContext) {
+    let (window, state, workspace) = open(cx);
+    state.update(cx, |state, cx| {
+        state.storage_error = Some("disk full".into());
+        cx.notify();
+    });
+    open_settings(cx, window, &workspace);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("rain_speed").is_some());
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "secondary-enter");
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| workspace.read(cx).dialog.is_some()),
+        "Save stays unavailable while storage is read-only"
+    );
+    assert_eq!(
+        cx.read(|cx| state.read(cx).snapshot.settings.get(RAIN_SETTING).cloned()),
+        None
+    );
+}

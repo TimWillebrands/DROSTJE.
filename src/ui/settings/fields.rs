@@ -1,12 +1,13 @@
 use super::{DialogKind, Field, SurfaceContent, appearance::missing_theme};
+use crate::ui::conversation::RainKnob;
 use crate::ui::theme;
 use crate::{harness, titles};
 use gpui_kit::{
     component::{
-        Sizable, ThemeMode,
+        Disableable, Sizable, ThemeMode,
         alert::Alert,
         form::Field as FormField,
-        input::{Input, InputState},
+        input::{Input, InputState, NumberInput},
         searchable_list::SearchableListItem,
         select::{Select, SelectState},
         setting::{SettingField, SettingItem},
@@ -107,6 +108,25 @@ impl Controls {
         });
     }
 
+    pub(super) fn number(&mut self, knob: RainKnob, value: f64, window: &mut Window, cx: &mut App) {
+        let range = knob.range();
+        let initial = knob.shown(value);
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx)
+                .step(knob.step())
+                .min(*range.start())
+                .max(*range.end());
+            input.set_value(initial.clone(), window, cx);
+            input
+        });
+        self.fields.push(Field {
+            key: knob.field(),
+            label: knob.label(),
+            input,
+            initial,
+        });
+    }
+
     pub(super) fn select(
         &mut self,
         key: &'static str,
@@ -201,8 +221,12 @@ impl SurfaceContent {
                     .iter()
                     .find(|field| field.key == key)
                     .expect("Settings field");
-                (
-                    field.label,
+                let control = if let Some(knob) = RainKnob::of_field(key) {
+                    NumberInput::new(&field.input)
+                        .accessibility_label(knob.label())
+                        .disabled(readonly)
+                        .into_any_element()
+                } else {
                     Input::new(&field.input)
                         .disabled(
                             readonly
@@ -211,9 +235,9 @@ impl SurfaceContent {
                                 || (key == "remote_project_key"
                                     && matches!(self.kind, DialogKind::Settings(None))),
                         )
-                        .into_any_element(),
-                    field.key,
-                )
+                        .into_any_element()
+                };
+                (field.label, control, field.key)
             };
         let warning = match key {
             "interactive_harness" => {

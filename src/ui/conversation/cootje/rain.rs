@@ -1,3 +1,5 @@
+use super::tuning::Rain;
+
 const RANKED: &[u8] = b".-':;!|+/\\=<>*[]?T7{}YJI1CFV32XZ6945PUSEKH#O&D%0R8QNMBW$";
 const GLYPH_SPREAD: u64 = 14;
 const STREAMS: usize = 2;
@@ -6,7 +8,6 @@ const SLOWEST: u64 = 100;
 const SPEED_SPREAD: u64 = 220;
 const SHORTEST: u64 = 6;
 const LENGTH_SPREAD: u64 = 20;
-const LINGER: u64 = 4;
 const GLYPH_TICKS: u64 = 9;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,16 +48,16 @@ pub(super) fn glyph(column: usize, row: usize, tick: u64, weight: u8) -> u8 {
     RANKED[(lightest + scatter(column, row, turn + 1) % GLYPH_SPREAD) as usize]
 }
 
-pub(super) fn streams(column: usize, rows: usize, tick: u64) -> [Stream; STREAMS] {
+pub(super) fn streams(column: usize, rows: usize, tick: u64, rain: Rain) -> [Stream; STREAMS] {
     std::array::from_fn(|stream| {
         let roll = |salt: u64| noise(column as u64, stream as u64, salt);
-        let length = SHORTEST + roll(1) % LENGTH_SPREAD;
+        let length = rain.length(SHORTEST + roll(1) % LENGTH_SPREAD);
         let cycle = rows as u64 + length + roll(2) % (rows as u64 + 1);
-        let speed = SLOWEST + roll(3) % SPEED_SPREAD;
+        let speed = rain.speed(SLOWEST + roll(3) % SPEED_SPREAD);
         Stream {
             head: (tick * speed / UNIT + roll(4) % cycle) % cycle,
             length,
-            linger: (length * LINGER).min(cycle - 1),
+            linger: (length * rain.linger()).min(cycle - 1),
             cycle,
         }
     })
@@ -96,7 +97,8 @@ pub(super) fn fall(streams: &[Stream; STREAMS], row: usize) -> Fall {
 
 #[cfg(test)]
 mod tests {
-    use super::{GLYPH_SPREAD, RANKED, fall, glyph, streams};
+    use super::{GLYPH_SPREAD, RANKED, Rain, fall, glyph, streams};
+    use crate::ui::conversation::cootje::tuning::RainKnob;
 
     const ROWS: usize = 80;
     const COLUMNS: usize = 160;
@@ -108,7 +110,7 @@ mod tests {
         for column in 0..COLUMNS {
             let mut lit = 0;
             for tick in 0..TICKS {
-                let streams = streams(column, ROWS, tick);
+                let streams = streams(column, ROWS, tick, Rain::default());
                 for row in 0..ROWS {
                     let fall = fall(&streams, row);
                     assert!(fall.lingering >= fall.open, "column {column}");
@@ -133,7 +135,7 @@ mod tests {
     fn a_stream_falls_head_first_and_fades_upwards() {
         for column in 0..COLUMNS {
             for tick in (0..TICKS).step_by(7) {
-                let streams = streams(column, ROWS, tick);
+                let streams = streams(column, ROWS, tick, Rain::default());
                 let falls: Vec<_> = (0..ROWS).map(|row| fall(&streams, row)).collect();
                 for (row, wet) in falls.iter().enumerate() {
                     if wet.head {
@@ -153,7 +155,8 @@ mod tests {
 
     #[test]
     fn heads_move_down_and_wrap_to_the_top() {
-        let head = |tick| (0..ROWS).find(|&row| fall(&streams(3, ROWS, tick), row).head);
+        let head =
+            |tick| (0..ROWS).find(|&row| fall(&streams(3, ROWS, tick, Rain::default()), row).head);
         let step = |tick| (head(tick), head(tick + 1));
         let moved = (0..TICKS)
             .filter(|&tick| matches!(step(tick), (Some(now), Some(next)) if next > now))
@@ -183,5 +186,49 @@ mod tests {
             changes += usize::from(bright != glyph(5, 9, tick + 1, 255));
         }
         assert!(changes > 0 && changes < TICKS as usize / 4, "{changes}");
+    }
+
+    fn lit_cells(rain: Rain) -> (usize, usize) {
+        let (mut open, mut lingering) = (0, 0);
+        for column in 0..COLUMNS {
+            for tick in (0..TICKS).step_by(5) {
+                let streams = streams(column, ROWS, tick, rain);
+                for row in 0..ROWS {
+                    let fall = fall(&streams, row);
+                    open += usize::from(fall.open > 0);
+                    lingering += usize::from(fall.lingering > 0);
+                }
+            }
+        }
+        (open, lingering)
+    }
+
+    #[test]
+    fn longer_drops_and_lingering_light_more_of_the_pane() {
+        let (open, lingering) = lit_cells(Rain::default());
+        let long = Rain::default().with(RainKnob::DropLength, 300.);
+        assert!(lit_cells(long).0 > open * 2, "longer drops cover more sky");
+        let brief = Rain::default().with(RainKnob::Linger, 1.);
+        let (brief_open, brief_lingering) = lit_cells(brief);
+        assert_eq!(brief_open, open, "lingering leaves falling drops alone");
+        assert!(brief_lingering < lingering);
+    }
+
+    #[test]
+    fn faster_rain_moves_its_heads_further_per_tick() {
+        let travelled = |rain: Rain| -> u64 {
+            (0..COLUMNS)
+                .map(|column| {
+                    let head = |tick| streams(column, ROWS, tick, rain)[0].head;
+                    let (start, end) = (head(0), head(10));
+                    let cycle = streams(column, ROWS, 0, rain)[0].cycle;
+                    (end + cycle - start) % cycle
+                })
+                .sum()
+        };
+        let slow = travelled(Rain::default().with(RainKnob::Speed, 50.));
+        let usual = travelled(Rain::default());
+        let fast = travelled(Rain::default().with(RainKnob::Speed, 200.));
+        assert!(slow < usual && usual < fast, "{slow} < {usual} < {fast}");
     }
 }

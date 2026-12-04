@@ -7,6 +7,7 @@ mod layer;
 mod page;
 mod phones;
 mod presentation;
+mod rain;
 mod title_models;
 mod worktrees;
 

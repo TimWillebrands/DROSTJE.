@@ -3,11 +3,12 @@ use super::{
     appearance::{ThemeNames, theme_choices},
     diagnostics::diagnostics_group,
     fields::{Choice, Controls, field_error},
+    rain::{rain_field_description, saved_rain, typed_rain},
     title_models::{
         LLAMA_MODEL_REFERENCE, chosen_llama_model, llama_model_choices, ollama_model_choices,
     },
 };
-use crate::ui::theme;
+use crate::ui::{conversation::RainKnob, theme};
 use crate::{app::AppState, harness, model::ModelKey, titles};
 use gpui_kit::{
     component::{
@@ -284,6 +285,10 @@ pub(super) fn settings_controls(
         window,
         cx,
     );
+    let rain = saved_rain(state);
+    for knob in RainKnob::ALL {
+        controls.number(knob, rain.get(knob), window, cx);
+    }
     let mode = state
         .snapshot
         .settings
@@ -376,6 +381,7 @@ impl SurfaceContent {
             self.value(titles::LLAMA_MODEL_SETTING, cx),
             self.value(LLAMA_MODEL_REFERENCE, cx),
         )?;
+        let rain = typed_rain(|knob| self.value(knob.field(), cx))?;
         let root = self.value("factory_data_root", cx);
         if !PathBuf::from(&root).is_absolute() {
             return Err(field_error(
@@ -503,6 +509,9 @@ impl SurfaceContent {
         state.set_setting("theme_mode", json!(mode));
         state.set_setting("theme_light", json!(light));
         state.set_setting("theme_dark", json!(dark));
+        if rain != saved_rain(state) {
+            state.set_setting(crate::ui::conversation::RAIN_SETTING, rain.to_setting());
+        }
         if let Some(project) = project {
             state.save_project(project);
         }
@@ -553,7 +562,7 @@ impl SurfaceContent {
                     Some(Ok(_)) => None,
                 }
             }
-            _ => None,
+            key => RainKnob::of_field(key).map(rain_field_description),
         }
     }
 
@@ -588,6 +597,7 @@ impl SurfaceContent {
             self.group(title, keys, readonly, state, owner)
         };
         let appearance = self.appearance_group(state, readonly, owner);
+        let rain = self.rain_group(state, readonly, owner);
         let tools = fields(
             "Tools",
             &[
@@ -648,7 +658,15 @@ impl SurfaceContent {
                 SettingPage::new("Settings")
                     .default_open(true)
                     .resettable(false)
-                    .groups([appearance, tools, titles, factory, project, diagnostics]),
+                    .groups([
+                        appearance,
+                        rain,
+                        tools,
+                        titles,
+                        factory,
+                        project,
+                        diagnostics,
+                    ]),
             )
             .page(SettingPage::new("Hosts").resettable(false).groups([hosts]))
             .page(SettingPage::new("Phones").resettable(false).groups(phones));

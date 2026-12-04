@@ -1,4 +1,4 @@
-use super::cootje::{Cootje, Pose};
+use super::cootje::{Cootje, Pose, RAIN_SETTING, Rain};
 use crate::app::AppState;
 use crate::ui::{
     commands::{Command, button},
@@ -71,10 +71,13 @@ pub fn welcome(state: &AppState, owner: &WeakEntity<Workspace>, cx: &App) -> Any
         .text_color(cx.theme().foreground)
         .children(crate::ui::theme::grain::layer(crate::ui::theme::grain(cx)))
         .child(
-            div()
-                .absolute()
-                .size_full()
-                .child(Cootje::new(Pose::Wave).in_upper(MASCOT_SHARE)),
+            div().absolute().size_full().child(
+                Cootje::new(
+                    Pose::Wave,
+                    Rain::from_setting(state.snapshot.settings.get(RAIN_SETTING)),
+                )
+                .in_upper(MASCOT_SHARE),
+            ),
         )
         .items_center()
         .child(div().h(relative(MASCOT_SHARE)).flex_shrink_0())
