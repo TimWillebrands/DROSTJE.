@@ -92,7 +92,7 @@ async fn keyboard_focus_moves_visibly_between_draft_and_projects(cx: &mut TestAp
         |cx| fixture.state.read(cx).drafts[&DraftKey::Thread(second)].text == "abc",
     )
     .await;
-    cx.dispatch_action(fixture.window.into(), commands::ShowThreadAgents);
+    cx.dispatch_action(fixture.window.into(), commands::ShowSubagents);
     cx.run_until_parked();
     press(cx, "secondary-alt-h secondary-alt-l");
     assert!(update_workspace(

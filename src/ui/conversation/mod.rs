@@ -19,7 +19,7 @@ mod todos;
 mod tool_runs;
 mod tools;
 mod transcript;
-mod usage;
+pub(in crate::ui) mod usage;
 mod welcome;
 
 pub(super) use blocks::block;

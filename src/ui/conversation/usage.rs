@@ -82,30 +82,41 @@ pub(super) fn spend_meter(status: SpendStatus, harness: &str, cx: &App) -> AnyEl
         .into_any_element()
 }
 
-fn spend_text(status: SpendStatus, harness: &str) -> (String, String) {
+pub(in crate::ui) fn spend_label(status: SpendStatus) -> String {
     match status {
-        SpendStatus::NoneYet => ("– tok".into(), "Token spend: none reported yet".into()),
-        SpendStatus::Complete(tokens) => (
-            format!("{} tok", compact_tokens(tokens.total())),
-            format!(
-                "Token spend: {} tokens\n{}",
-                compact_tokens(tokens.total()),
-                spend_breakdown(tokens)
-            ),
-        ),
-        SpendStatus::Partial(tokens) => (
-            format!("{}+ tok", compact_tokens(tokens.total())),
-            format!(
-                "Token spend: at least {} tokens\nPartial: spend from before the Conversation resumed, or that {harness} didn't report, isn't counted\n{}",
-                compact_tokens(tokens.total()),
-                spend_breakdown(tokens)
-            ),
-        ),
-        SpendStatus::Unavailable => (
-            "tok n/a".into(),
-            format!("Token spend unavailable: {harness} doesn't report tokens spent"),
-        ),
+        SpendStatus::NoneYet => "– tok".into(),
+        SpendStatus::Complete(tokens) => tokens_label(tokens.total(), false),
+        SpendStatus::Partial(tokens) => tokens_label(tokens.total(), true),
+        SpendStatus::Unavailable => "tok n/a".into(),
     }
+}
+
+pub(in crate::ui) fn tokens_label(total: u64, at_least: bool) -> String {
+    format!(
+        "{}{} tok",
+        compact_tokens(total),
+        if at_least { "+" } else { "" }
+    )
+}
+
+pub(in crate::ui) fn spend_text(status: SpendStatus, harness: &str) -> (String, String) {
+    let tooltip = match status {
+        SpendStatus::NoneYet => "Token spend: none reported yet".into(),
+        SpendStatus::Complete(tokens) => format!(
+            "Token spend: {} tokens\n{}",
+            compact_tokens(tokens.total()),
+            spend_breakdown(tokens)
+        ),
+        SpendStatus::Partial(tokens) => format!(
+            "Token spend: at least {} tokens\nPartial: spend from before the Conversation resumed, or that {harness} didn't report, isn't counted\n{}",
+            compact_tokens(tokens.total()),
+            spend_breakdown(tokens)
+        ),
+        SpendStatus::Unavailable => {
+            format!("Token spend unavailable: {harness} doesn't report tokens spent")
+        }
+    };
+    (spend_label(status), tooltip)
 }
 
 fn spend_breakdown(tokens: TokenSpend) -> String {

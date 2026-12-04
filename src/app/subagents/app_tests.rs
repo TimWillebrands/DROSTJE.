@@ -650,7 +650,20 @@ fn spawns_are_refused_for_depth_capacity_consent_setup_and_permission(cx: &mut T
         json!({"prompt": "x", "request_id": "unjoined"}),
         "allow automatic delivery",
     );
+    f.state.read_with(cx, |state, _| {
+        assert_eq!(
+            state.subagent_start_reason(parent.id).as_deref(),
+            Some(NEEDS_AUTOMATIC_DELIVERY)
+        );
+        assert_eq!(
+            state.subagent_start_reason(child).as_deref(),
+            Some(SUBAGENT_CANNOT_START_SUBAGENTS)
+        );
+    });
     f.state.update(cx, |state, _| join(state, parent.id));
+    f.state.read_with(cx, |state, _| {
+        assert_eq!(state.subagent_start_reason(parent.id), None);
+    });
     let mut runtimes = Vec::new();
     for n in 2..MAX_RUNNING {
         runtimes.push(spawned(

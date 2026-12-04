@@ -187,7 +187,7 @@ fn visible_rows<'a>(
     rows
 }
 
-fn unix_seconds(timestamp: &str) -> Option<i64> {
+pub fn unix_seconds(timestamp: &str) -> Option<i64> {
     let field = |range: std::ops::Range<usize>| timestamp.get(range)?.parse::<i64>().ok();
     let (year, month, day) = (field(0..4)?, field(5..7)?, field(8..10)?);
     let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);

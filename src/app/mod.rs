@@ -32,8 +32,8 @@ mod shutdown;
 mod spaces;
 mod subagents;
 pub use subagents::{
-    NOT_A_SUBAGENT, PARENT_ARCHIVED, RowStatus, STOP_RUNNING_SUBAGENTS_FIRST, SUBAGENT_NOT_RUNNING,
-    SubagentRow,
+    NOT_A_SUBAGENT, PARENT_ARCHIVED, RowStatus, STOP_RUNNING_SUBAGENTS_FIRST,
+    SUBAGENT_CANNOT_START_SUBAGENTS, SUBAGENT_NOT_RUNNING, SubagentRow,
 };
 mod threads;
 mod tracker;
