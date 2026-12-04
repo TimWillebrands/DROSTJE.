@@ -196,6 +196,44 @@ pub struct OpenFileReference {
     pub thread: Option<Uuid>,
 }
 
+pub const REVIEWED_LABEL: &str = "Reviewed";
+
+#[derive(Clone, Default, PartialEq, Action)]
+#[action(no_json)]
+pub struct ToggleChangeReviewed {
+    pub target: Option<(Uuid, String, String)>,
+}
+
+pub fn review_change_reason(
+    state: &AppState,
+    id: Uuid,
+    path: &str,
+    fingerprint: Option<&str>,
+) -> Option<String> {
+    if state.shutting_down {
+        return Some("Application is shutting down".into());
+    }
+    if state.storage_error.is_some() {
+        return Some("Restore storage access before marking files reviewed".into());
+    }
+    let diff = state.conversation_diff(id);
+    if diff.is_none_or(|diff| diff.loading) {
+        return Some("Wait for Changes to finish loading".into());
+    }
+    let Some(Ok(diff)) = diff.and_then(|diff| diff.result.as_ref()) else {
+        return Some("Refresh Changes after restoring access to the working tree".into());
+    };
+    if fingerprint.is_none() {
+        return Some(
+            "The full comparison must be available before marking this file reviewed".into(),
+        );
+    }
+    if !diff.rows.rows.iter().any(|row| row.text.as_ref() == path && matches!(&row.kind, crate::diff::RowKind::File(file) if file.fingerprint.as_deref() == fingerprint)) {
+        return Some("Changes have refreshed; select the file again".into());
+    }
+    None
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     AddProject,
@@ -278,6 +316,7 @@ pub enum Command {
     ToggleBackgroundJobs,
     RefreshConversationDiff,
     ToggleChangesLayout,
+    ToggleChangeReviewed,
     OpenChangeInNeovim,
     ToggleReview,
     RefreshReview,
@@ -292,7 +331,7 @@ pub enum Command {
     InsertSlashCommand,
 }
 impl Command {
-    pub const ALL: [Self; 92] = [
+    pub const ALL: [Self; 93] = [
         Self::NewSpace,
         Self::RenameSpace,
         Self::DeleteSpace,
@@ -372,6 +411,7 @@ impl Command {
         Self::ToggleBackgroundJobs,
         Self::RefreshConversationDiff,
         Self::ToggleChangesLayout,
+        Self::ToggleChangeReviewed,
         Self::OpenChangeInNeovim,
         Self::ToggleReview,
         Self::RefreshReview,
@@ -468,6 +508,7 @@ impl Command {
             Self::ToggleBackgroundJobs => "Toggle background jobs",
             Self::RefreshConversationDiff => "Refresh conversation changes",
             Self::ToggleChangesLayout => "Toggle side-by-side changes",
+            Self::ToggleChangeReviewed => "Toggle file reviewed",
             Self::OpenChangeInNeovim => "Open change in Neovim",
             Self::ToggleReview => "Toggle pull request review",
             Self::RefreshReview => "Refresh pull request review",
@@ -566,6 +607,7 @@ impl Command {
             Self::ToggleBackgroundJobs => Box::new(ToggleBackgroundJobs),
             Self::RefreshConversationDiff => Box::new(RefreshConversationDiff),
             Self::ToggleChangesLayout => Box::new(ToggleChangesLayout),
+            Self::ToggleChangeReviewed => Box::new(ToggleChangeReviewed::default()),
             Self::OpenChangeInNeovim => Box::new(OpenChangeInNeovim),
             Self::ToggleReview => Box::new(ToggleReview),
             Self::RefreshReview => Box::new(RefreshReview),
@@ -755,6 +797,7 @@ impl Command {
             | Self::ToggleBackgroundJobs
             | Self::RefreshConversationDiff
             | Self::ToggleChangesLayout
+            | Self::ToggleChangeReviewed
             | Self::OpenChangeInNeovim
                 if state.conversation_thread().is_none() =>
             {
@@ -840,6 +883,7 @@ impl Command {
                 |phone| state.remove_phone_reason(phone),
             ),
             Self::OpenChangeInNeovim => workspace.open_change_reason(cx),
+            Self::ToggleChangeReviewed => workspace.review_change_reason(cx),
             Self::WidenSidebar | Self::NarrowSidebar if state.thread().is_none() => {
                 Some("Select a thread first".into())
             }
@@ -1078,6 +1122,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenChangeInNeovim, changes),
         KeyBinding::new("o", OpenChangeInNeovim, changes),
         KeyBinding::new("s", ToggleChangesLayout, changes),
+        KeyBinding::new("r", ToggleChangeReviewed::default(), changes),
         KeyBinding::new("escape", Dismiss, Some("Network && !Command && !PopupMenu && !Sheet && !Dialog")),
         KeyBinding::new("h", Dismiss, Some("Network && !Command && !PopupMenu && !Sheet && !Dialog")),
         KeyBinding::new("left", Dismiss, Some("Network && !Command && !PopupMenu && !Sheet && !Dialog")),
@@ -2314,6 +2359,9 @@ impl Render for Palette {
             }))
             .on_action(cx.listener(|this, _: &ToggleChangesLayout, w, cx| {
                 this.run(PaletteTarget::Command(Command::ToggleChangesLayout), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleChangeReviewed, w, cx| {
+                this.run(PaletteTarget::Command(Command::ToggleChangeReviewed), w, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenChangeInNeovim, w, cx| {
                 this.run(PaletteTarget::Command(Command::OpenChangeInNeovim), w, cx)

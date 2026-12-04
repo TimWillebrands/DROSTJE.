@@ -1,7 +1,9 @@
 pub(super) mod review;
 
 use super::{
-    commands::{self, Command, OpenChangeInNeovim, ToggleChangesLayout, button},
+    commands::{
+        self, Command, OpenChangeInNeovim, ToggleChangeReviewed, ToggleChangesLayout, button,
+    },
     settings::{self, DialogKind},
     theme,
     workspace::{Motion, PAGE_SHARE, Workspace},
@@ -17,6 +19,7 @@ use gpui_kit::{
         ActiveTheme, Disableable, Sizable,
         alert::Alert,
         button::{Button, ButtonVariants},
+        checkbox::Checkbox,
         h_flex,
         scroll::ScrollableElement,
         tag::Tag,
@@ -161,6 +164,48 @@ fn row_list<'a>(
 }
 
 impl Workspace {
+    fn selected_review_target(&self, cx: &App) -> Option<(ThreadId, String, String)> {
+        let id = self.state.read(cx).conversation_thread()?.id;
+        let lists = self.changes_lists.borrow();
+        let list = &lists.get(&id)?.rows;
+        let ix = list.selected?;
+        let ix = match list.layout {
+            ChangesLayout::Inline => ix,
+            ChangesLayout::SideBySide => list.rows.split.get(ix)?.first(),
+        };
+        let (path, file) = list.rows.file(ix)?;
+        Some((id, path.into(), file.fingerprint.clone()?))
+    }
+
+    pub(super) fn review_change_reason(&self, cx: &App) -> Option<String> {
+        let Some((id, path, fingerprint)) = self.selected_review_target(cx) else {
+            return Some("Select a file with a complete comparison in Changes first".into());
+        };
+        commands::review_change_reason(self.state.read(cx), id, &path, Some(&fingerprint))
+    }
+
+    pub(super) fn toggle_change_reviewed(
+        &mut self,
+        action: &ToggleChangeReviewed,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((id, path, fingerprint)) = action
+            .target
+            .clone()
+            .or_else(|| self.selected_review_target(cx))
+        else {
+            return;
+        };
+        self.state.update(cx, |state, cx| {
+            if commands::review_change_reason(state, id, &path, Some(&fingerprint)).is_none() {
+                state.toggle_change_reviewed(id, &path, &fingerprint);
+                cx.emit(crate::app::PresentationChange::Thread(id));
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
     pub(super) fn changes_focus(&self, id: ThreadId, cx: &App) -> FocusHandle {
         row_list(&mut self.changes_lists.borrow_mut(), id, cx)
             .focus
@@ -261,6 +306,7 @@ pub(super) fn render(
     let loading = diff.is_none_or(|diff| diff.loading);
     let result = diff.and_then(|diff| diff.result.as_ref());
     let colors = theme::diff_colors(cx);
+    let reviewed_count = result.and_then(|result| result.as_ref().ok()).map_or(0, |diff| diff.rows.rows.iter().filter(|row| matches!(&row.kind, RowKind::File(file) if file.fingerprint.as_deref().is_some_and(|fingerprint| state.change_reviewed(id, &row.text, fingerprint)))).count());
     let summary = match result {
         Some(Ok(diff)) if diff.changed_files > 0 => h_flex()
             .gap_2()
@@ -269,6 +315,7 @@ pub(super) fn render(
             } else {
                 format!("{} files", diff.changed_files)
             })
+            .child(format!("{reviewed_count} reviewed"))
             .child(
                 h_flex()
                     .gap_1()
@@ -486,11 +533,14 @@ impl RenderOnce for ChangesRows {
         let row_owner = owner.clone();
         let rows_view = list(list_state.clone(), move |ix, _, cx| {
             let row = match layout {
-                ChangesLayout::Inline => rows.rows.get(ix).map(|row| render_row(row, ix, cx)),
+                ChangesLayout::Inline => rows
+                    .rows
+                    .get(ix)
+                    .map(|row| render_row(row, ix, id, &row_owner, cx)),
                 ChangesLayout::SideBySide => rows
                     .split
                     .get(ix)
-                    .map(|split| render_split_row(&rows, *split, ix, cx)),
+                    .map(|split| render_split_row(&rows, *split, ix, id, &row_owner, cx)),
             };
             let Some(row) = row else {
                 return div().into_any_element();
@@ -578,11 +628,17 @@ impl Cursor {
     }
 }
 
-fn render_row(row: &Row, ix: usize, cx: &App) -> AnyElement {
+fn render_row(
+    row: &Row,
+    ix: usize,
+    id: ThreadId,
+    owner: &WeakEntity<Workspace>,
+    cx: &App,
+) -> AnyElement {
     let colors = theme::diff_colors(cx);
     let muted = cx.theme().muted_foreground;
     match &row.kind {
-        RowKind::File(header) => file_row(row, header, ix, cx),
+        RowKind::File(header) => file_row(row, header, ix, id, owner, cx),
         RowKind::Hunk => hunk_row(row, cx),
         RowKind::Note => note_row(row, cx),
         RowKind::Added | RowKind::Removed | RowKind::Context => {
@@ -604,19 +660,26 @@ fn render_row(row: &Row, ix: usize, cx: &App) -> AnyElement {
                         .text_color(sign_color)
                         .child(sign),
                 )
-                .child(line_text(row))
+                .child(line_text(row, cx))
                 .into_any_element()
         }
     }
 }
 
-fn render_split_row(patch: &Patch, split: SplitRow, ix: usize, cx: &App) -> AnyElement {
+fn render_split_row(
+    patch: &Patch,
+    split: SplitRow,
+    ix: usize,
+    id: ThreadId,
+    owner: &WeakEntity<Workspace>,
+    cx: &App,
+) -> AnyElement {
     let (old, new) = match split {
         SplitRow::Full(row) => {
             return patch
                 .rows
                 .get(row)
-                .map(|row| render_row(row, ix, cx))
+                .map(|row| render_row(row, ix, id, owner, cx))
                 .unwrap_or_else(|| div().into_any_element());
         }
         SplitRow::Pair { old, new } => (old, new),
@@ -640,7 +703,8 @@ fn render_split_row(patch: &Patch, split: SplitRow, ix: usize, cx: &App) -> AnyE
             })
             .when_some(row, |side, row| {
                 let number = if old_side { row.old_line } else { row.new_line };
-                side.child(line_number(number, cx)).child(line_text(row))
+                side.child(line_number(number, cx))
+                    .child(line_text(row, cx))
             })
     };
     h_flex()
@@ -662,7 +726,13 @@ fn line_number(number: Option<u32>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn line_text(row: &Row) -> AnyElement {
+fn line_text(row: &Row, cx: &App) -> AnyElement {
+    let colors = theme::diff_colors(cx);
+    let emphasis = match row.kind {
+        RowKind::Added => colors.added_emphasis,
+        RowKind::Removed => colors.removed_emphasis,
+        _ => cx.theme().transparent,
+    };
     div()
         .flex_1()
         .min_w_0()
@@ -670,9 +740,19 @@ fn line_text(row: &Row) -> AnyElement {
         .pr_2()
         .whitespace_normal()
         .child(if row.text.is_empty() {
-            SharedString::new_static(" ")
+            StyledText::new(" ")
         } else {
-            SharedString::from(&row.text)
+            StyledText::new(SharedString::from(&row.text)).with_highlights(row.emphasis.iter().map(
+                |range| {
+                    (
+                        range.clone(),
+                        HighlightStyle {
+                            background_color: Some(emphasis),
+                            ..Default::default()
+                        },
+                    )
+                },
+            ))
         })
         .into_any_element()
 }
@@ -699,9 +779,45 @@ fn note_row(row: &Row, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn file_row(row: &Row, header: &FileHeader, ix: usize, cx: &App) -> AnyElement {
+fn file_row(
+    row: &Row,
+    header: &FileHeader,
+    ix: usize,
+    id: ThreadId,
+    owner: &WeakEntity<Workspace>,
+    cx: &App,
+) -> AnyElement {
     let colors = theme::diff_colors(cx);
     let path = row.text.as_ref();
+    let review = owner.upgrade().map(|workspace| {
+        let state = workspace.read(cx).state.read(cx);
+        let reason = commands::review_change_reason(state, id, path, header.fingerprint.as_deref());
+        let checked = header
+            .fingerprint
+            .as_deref()
+            .is_some_and(|fingerprint| state.change_reviewed(id, path, fingerprint));
+        (reason, checked)
+    });
+    let (reason, checked) = review.unwrap_or((Some("Changes is closed".into()), false));
+    let target = header
+        .fingerprint
+        .clone()
+        .map(|fingerprint| (id, path.to_owned(), fingerprint));
+    let checkbox = Checkbox::new(SharedString::from(format!("review-change-{id}-{path}")))
+        .label(commands::REVIEWED_LABEL)
+        .checked(checked)
+        .small()
+        .disabled(reason.is_some())
+        .tooltip(reason.unwrap_or_else(|| Command::ToggleChangeReviewed.label().into()))
+        .debug_selector(|| format!("review-change-{path}"))
+        .on_change(move |_, window, cx| {
+            window.dispatch_action(
+                Box::new(ToggleChangeReviewed {
+                    target: target.clone(),
+                }),
+                cx,
+            )
+        });
     let (directory, name) = match path.rfind('/') {
         Some(split) => (&path[..=split], &path[split + 1..]),
         None => ("", path),
@@ -750,6 +866,7 @@ fn file_row(row: &Row, header: &FileHeader, ix: usize, cx: &App) -> AnyElement {
                                 .child(name.to_owned()),
                         ),
                 )
+                .child(checkbox)
                 .children(tag.map(|tag| tag.xsmall()))
                 .when(header.binary, |line| {
                     line.child(
@@ -778,6 +895,12 @@ fn file_row(row: &Row, header: &FileHeader, ix: usize, cx: &App) -> AnyElement {
                             .child(format!("−{}", header.deletions)),
                     )
                 }),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(header.comparison.label()),
         )
         .children(from.map(|from| {
             div()

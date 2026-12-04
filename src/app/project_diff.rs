@@ -4,6 +4,7 @@ use super::*;
 pub struct ProjectDiffs {
     trees: HashMap<WorkingTree, ProjectDiffState>,
     remote: HashMap<ThreadId, ProjectDiffState>,
+    reviewed: HashMap<ThreadId, crate::diff::ReviewedFiles>,
 }
 
 pub struct ProjectDiffState {
@@ -16,6 +17,78 @@ pub struct ProjectDiffState {
     in_flight: Option<Uuid>,
     scheduled: Option<Uuid>,
     dirty: bool,
+}
+
+const REVIEWED_CHANGES: &str = "reviewed_changes";
+
+impl ProjectDiffs {
+    pub(super) fn from_settings(settings: &BTreeMap<String, Value>) -> Self {
+        Self {
+            reviewed: settings
+                .get(REVIEWED_CHANGES)
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+}
+
+impl AppState {
+    pub fn change_reviewed(&self, id: ThreadId, path: &str, fingerprint: &str) -> bool {
+        self.project_diffs
+            .reviewed
+            .get(&id)
+            .is_some_and(|reviewed| reviewed.contains(path, fingerprint))
+    }
+
+    pub fn toggle_change_reviewed(&mut self, id: ThreadId, path: &str, fingerprint: &str) {
+        if self.storage_error.is_some() || self.shutting_down {
+            return;
+        }
+        let Some(diff) = self
+            .conversation_diff(id)
+            .filter(|diff| !diff.loading)
+            .and_then(|diff| diff.result.as_ref())
+            .and_then(|result| result.as_ref().ok())
+        else {
+            return;
+        };
+        let patch = diff.rows.clone();
+        if self
+            .project_diffs
+            .reviewed
+            .entry(id)
+            .or_default()
+            .toggle(&patch, path, fingerprint)
+        {
+            self.save_reviewed_changes();
+        }
+    }
+
+    fn save_reviewed_changes(&mut self) {
+        if let Ok(value) = serde_json::to_value(&self.project_diffs.reviewed) {
+            self.set_setting(REVIEWED_CHANGES, value);
+        }
+    }
+
+    fn reconcile_reviewed_changes(&mut self, ids: impl IntoIterator<Item = ThreadId>) {
+        let mut changed = false;
+        for id in ids {
+            let patch = self
+                .conversation_diff(id)
+                .and_then(|diff| diff.result.as_ref())
+                .and_then(|result| result.as_ref().ok())
+                .map(|diff| diff.rows.clone());
+            if let Some(patch) = patch
+                && let Some(reviewed) = self.project_diffs.reviewed.get_mut(&id)
+            {
+                changed |= reviewed.reconcile(&patch);
+            }
+        }
+        if changed {
+            self.save_reviewed_changes();
+        }
+    }
 }
 
 struct DiffCompletion {
@@ -42,6 +115,7 @@ impl DiffFingerprint {
                 diff.patch.hash(&mut hasher);
                 (diff.changed_files, diff.additions, diff.deletions).hash(&mut hasher);
                 diff.truncated.hash(&mut hasher);
+                diff.rows.hash(&mut hasher);
                 diff.patch.len()
             }
             Err(error) => {
@@ -345,14 +419,16 @@ impl AppState {
                     return;
                 };
                 let restart_now = completion.refresh_again && diff.loading;
+                let scheduled = (completion.refresh_again && !restart_now)
+                    .then(|| diff.schedule())
+                    .flatten();
                 if completion.changed {
+                    state.reconcile_reviewed_changes([id]);
                     cx.emit(PresentationChange::Thread(id));
                 }
                 if restart_now {
                     state.refresh_remote_diff(id, true, cx);
-                } else if completion.refresh_again
-                    && let Some(token) = diff.schedule()
-                {
+                } else if let Some(token) = scheduled {
                     state.schedule_remote_diff(id, token, cx);
                 }
             });
@@ -379,10 +455,16 @@ impl AppState {
         let Some((generation, root)) = request else {
             return;
         };
+        let previous = diff
+            .result
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .cloned();
         cx.spawn(async move |this, cx| {
             let read = smol::unblock(move || {
                 read_with_fingerprint(
-                    platform::working_tree_diff(&root).map_err(|error| format!("{error:#}")),
+                    platform::working_tree_diff_cached(&root, previous)
+                        .map_err(|error| format!("{error:#}")),
                 )
             })
             .await;
@@ -399,6 +481,18 @@ impl AppState {
                 };
                 let restart_now = completion.refresh_again && diff.loading;
                 if completion.changed {
+                    let threads: Vec<_> = state
+                        .snapshot
+                        .threads
+                        .iter()
+                        .filter(|thread| {
+                            state
+                                .working_tree_of(thread)
+                                .is_some_and(|(tree, _)| tree == id)
+                        })
+                        .map(|thread| thread.id)
+                        .collect();
+                    state.reconcile_reviewed_changes(threads);
                     cx.emit(PresentationChange::Diff(id));
                 }
                 if restart_now {
@@ -480,10 +574,18 @@ fn decode_remote_diff(value: Value) -> Result<platform::RepositoryDiff, String> 
         additions: usize,
         deletions: usize,
         truncated: bool,
+        #[serde(default)]
+        rows: Option<crate::diff::Patch>,
     }
     let diff: RemoteDiff = serde_json::from_value(value)
         .map_err(|error| format!("Invalid remote Changes: {error}"))?;
-    let rows = Arc::new(crate::diff::parse(&diff.patch));
+    let raw = crate::diff::parse(&diff.patch);
+    let rows = match diff.rows {
+        Some(rows) if rows.valid_presentation_of(&raw) => rows,
+        Some(_) => return Err("Invalid remote Changes presentation".into()),
+        None => raw,
+    };
+    let rows = Arc::new(rows);
     Ok(platform::RepositoryDiff {
         head_branch: diff.head_branch,
         patch: diff.patch,
@@ -501,6 +603,40 @@ mod tests {
     use crate::platform;
     use std::{collections::HashSet, path::PathBuf};
     use uuid::Uuid;
+
+    #[test]
+    fn saved_review_marks_are_scoped_to_the_thread() {
+        let id = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let settings = std::collections::BTreeMap::from([(
+            super::REVIEWED_CHANGES.into(),
+            serde_json::json!({id.to_string(): {"a": "fingerprint"}}),
+        )]);
+        let diffs = super::ProjectDiffs::from_settings(&settings);
+        assert!(diffs.reviewed[&id].contains("a", "fingerprint"));
+        assert!(!diffs.reviewed.contains_key(&other));
+        assert!(
+            super::ProjectDiffs::from_settings(&Default::default())
+                .reviewed
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn remote_syntax_presentation_round_trips_and_rejects_invalid_coordinates() {
+        let text = "diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-fn f() { call(value); }\n+fn f() { call(Some(value)); }\n";
+        let mut rows = crate::diff::parse(text);
+        rows.compare_file(
+            "a.rs",
+            "fn f() { call(value); }\n",
+            "fn f() { call(Some(value)); }\n",
+        );
+        let mut value = serde_json::json!({"head_branch": "main", "patch": text, "changed_files": 1, "additions": 1, "deletions": 1, "truncated": false, "rows": rows});
+        let remote = super::decode_remote_diff(value.clone()).unwrap();
+        assert_eq!(*remote.rows, rows);
+        value["rows"]["rows"][2]["emphasis"] = serde_json::json!([{"start":0,"end":10000}]);
+        assert!(super::decode_remote_diff(value).is_err());
+    }
 
     #[test]
     fn remote_changes_are_decoded_without_a_desktop_checkout() {

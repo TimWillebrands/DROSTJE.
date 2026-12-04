@@ -1,12 +1,18 @@
+mod comparison;
+mod reviewed;
+
+pub use comparison::Comparison;
+pub use reviewed::ReviewedFiles;
+
 pub type RowText = std::sync::Arc<str>;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Patch {
     pub rows: Vec<Row>,
     pub split: Vec<SplitRow>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SplitRow {
     Full(usize),
     Pair {
@@ -35,7 +41,7 @@ impl SplitRow {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Location {
     pub path: String,
     pub line: u32,
@@ -50,6 +56,68 @@ pub enum LocationError {
 }
 
 impl Patch {
+    pub fn file(&self, ix: usize) -> Option<(&str, &FileHeader)> {
+        self.rows
+            .get(..=ix)?
+            .iter()
+            .rev()
+            .find_map(|row| match &row.kind {
+                RowKind::File(file) => Some((row.text.as_ref(), file)),
+                _ => None,
+            })
+    }
+
+    pub fn valid_presentation_of(&self, raw: &Patch) -> bool {
+        if self.rows.len() != raw.rows.len() {
+            return false;
+        }
+        for (row, raw) in self.rows.iter().zip(&raw.rows) {
+            if row.text != raw.text || row.old_line != raw.old_line || row.new_line != raw.new_line
+            {
+                return false;
+            }
+            let mut kind = row.kind.clone();
+            if let RowKind::File(file) = &mut kind {
+                file.comparison = Comparison::Lines;
+            }
+            if kind != raw.kind {
+                return false;
+            }
+            let mut end = 0;
+            for range in &row.emphasis {
+                if range.start < end
+                    || range.start >= range.end
+                    || range.end > row.text.len()
+                    || !row.text.is_char_boundary(range.start)
+                    || !row.text.is_char_boundary(range.end)
+                {
+                    return false;
+                }
+                end = range.end;
+            }
+        }
+        let mut seen = vec![false; self.rows.len()];
+        for split in &self.split {
+            let (old, new) = match *split {
+                SplitRow::Full(ix) => (Some(ix), None),
+                SplitRow::Pair { old, new } => (old, new.filter(|new| Some(*new) != old)),
+            };
+            if old.is_none() && new.is_none() {
+                return false;
+            }
+            for ix in old.into_iter().chain(new) {
+                let Some(seen) = seen.get_mut(ix) else {
+                    return false;
+                };
+                if *seen {
+                    return false;
+                }
+                *seen = true;
+            }
+        }
+        seen.into_iter().all(|seen| seen)
+    }
+
     pub fn location(&self, ix: usize) -> Result<Location, LocationError> {
         if ix >= self.rows.len() {
             return Err(LocationError::NoFile);
@@ -102,15 +170,16 @@ impl Patch {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Row {
     pub kind: RowKind,
     pub text: RowText,
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
+    pub emphasis: Vec<std::ops::Range<usize>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum RowKind {
     File(FileHeader),
     Hunk,
@@ -120,15 +189,17 @@ pub enum RowKind {
     Note,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct FileHeader {
     pub change: FileChange,
     pub additions: usize,
     pub deletions: usize,
     pub binary: bool,
+    pub fingerprint: Option<String>,
+    pub comparison: Comparison,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FileChange {
     Added,
     Deleted,
@@ -151,10 +222,13 @@ pub fn parse(text: &str) -> Patch {
                     additions: 0,
                     deletions: 0,
                     binary: false,
+                    fingerprint: None,
+                    comparison: Comparison::Lines,
                 }),
                 text: git_paths(paths).into(),
                 old_line: None,
                 new_line: None,
+                emphasis: Vec::new(),
             });
             continue;
         }
@@ -204,6 +278,7 @@ pub fn parse(text: &str) -> Patch {
         }
         rows.push(row(kind, content, old_line, new_line));
     }
+    reviewed::fingerprint_files(&mut rows, text);
     let split = split(&rows);
     Patch { rows, split }
 }
@@ -253,6 +328,7 @@ fn row(kind: RowKind, text: &str, old_line: Option<u32>, new_line: Option<u32>) 
         text: text.replace('\t', "    ").into(),
         old_line,
         new_line,
+        emphasis: Vec::new(),
     }
 }
 

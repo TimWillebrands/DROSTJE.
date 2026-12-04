@@ -426,6 +426,10 @@ impl Workspace {
                 });
                 None
             }
+            Command::ToggleChangeReviewed => {
+                self.toggle_change_reviewed(&ToggleChangeReviewed::default(), cx);
+                None
+            }
             Command::OpenChangeInNeovim => {
                 if self.open_change_reason(cx).is_none() {
                     self.open_selected_change(window, cx);

@@ -1,5 +1,226 @@
 use super::*;
 
+fn reviewed_file(state: &AppState, id: ThreadId, path: &str) -> bool {
+    state.conversation_diff(id).and_then(|diff| diff.result.as_ref()).and_then(|result| result.as_ref().ok()).is_some_and(|diff| {
+        diff.rows.rows.iter().any(|row| row.text.as_ref() == path && matches!(&row.kind, crate::diff::RowKind::File(file) if file.fingerprint.as_deref().is_some_and(|fingerprint| state.change_reviewed(id, path, fingerprint))))
+    })
+}
+
+async fn draw_changes(cx: &mut TestAppContext, fixture: &Fixture) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update_window(fixture.window.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+#[ignore = "requires disposable DROSTJE_RUNTIME_FIXTURE; keyboard file review, persistence, invalidation and native diff states"]
+async fn changes_review_marks_follow_files_and_persist(cx: &mut TestAppContext) {
+    let fixture = open_fixture(cx, None).await;
+    let id = new_conversation(cx, &fixture).await;
+    let root = cx.read(|cx| fixture.state.read(cx).project().unwrap().root.clone());
+    fs::write(root.join("notes.txt"), "after\n").unwrap();
+    fs::write(root.join("source.rs"), "fn f() { call(value); }\n").unwrap();
+    cx.dispatch_action(fixture.window.into(), commands::RefreshConversationDiff);
+    until(cx, "two changed files", Duration::from_secs(5), |cx| {
+        fixture
+            .state
+            .read(cx)
+            .conversation_diff(id)
+            .and_then(|diff| diff.result.as_ref())
+            .is_some_and(|result| result.as_ref().is_ok_and(|diff| diff.changed_files == 2))
+    })
+    .await;
+    draw_changes(cx, &fixture).await;
+    update_workspace(
+        cx,
+        fixture.window,
+        &fixture.workspace,
+        |workspace, window, cx| workspace.focus_region(Region::Thread, window, cx),
+    );
+    cx.simulate_keystrokes(fixture.window.into(), "secondary-alt-l g g r");
+    until(cx, "reviewed notes", Duration::from_secs(5), |cx| {
+        reviewed_file(fixture.state.read(cx), id, "notes.txt")
+    })
+    .await;
+    draw_changes(cx, &fixture).await;
+    cx.update_window(fixture.window.into(), |_, window, cx| {
+        let selector = format!("review-change-{id}-notes.txt");
+        for _ in 0..20 {
+            if window
+                .find(gpui_kit::SharedString::from(selector.clone()))
+                .focused()
+                == Some(true)
+            {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert_eq!(
+            window
+                .find(gpui_kit::SharedString::from(selector.clone()))
+                .focused(),
+            Some(true)
+        );
+        window.press("space", cx);
+    })
+    .unwrap();
+    until(cx, "unchecked notes", Duration::from_secs(5), |cx| {
+        !reviewed_file(fixture.state.read(cx), id, "notes.txt")
+    })
+    .await;
+    cx.simulate_keystrokes(
+        fixture.window.into(),
+        "secondary-alt-h secondary-alt-l r shift-g r",
+    );
+    until(cx, "both files reviewed", Duration::from_secs(5), |cx| {
+        reviewed_file(fixture.state.read(cx), id, "notes.txt")
+            && reviewed_file(fixture.state.read(cx), id, "source.rs")
+    })
+    .await;
+    for (mode, expected) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        fixture.state.update(cx, |state, cx| {
+            state.set_setting("theme_mode", json!(mode));
+            cx.notify();
+        });
+        until(cx, "Changes theme", Duration::from_secs(5), |cx| {
+            Theme::global(cx).mode == expected
+        })
+        .await;
+        for width in [1440., 900.] {
+            cx.simulate_window_resize(fixture.window.into(), size(px(width), px(900.)));
+            cx.simulate_keystrokes(fixture.window.into(), "g g");
+            draw_changes(cx, &fixture).await;
+            assert!(
+                VisualTestContext::from_window(fixture.window.into(), cx)
+                    .debug_bounds("review-change-notes.txt")
+                    .is_some()
+            );
+            cx.simulate_keystrokes(fixture.window.into(), "s");
+            draw_changes(cx, &fixture).await;
+            assert!(cx.read(|cx| reviewed_file(fixture.state.read(cx), id, "notes.txt")));
+        }
+    }
+    fs::write(root.join("source.rs"), "fn f() { call(Some(value)); }\n").unwrap();
+    cx.dispatch_action(fixture.window.into(), commands::RefreshConversationDiff);
+    until(
+        cx,
+        "only the edited file becomes unread",
+        Duration::from_secs(5),
+        |cx| {
+            reviewed_file(fixture.state.read(cx), id, "notes.txt")
+                && !reviewed_file(fixture.state.read(cx), id, "source.rs")
+        },
+    )
+    .await;
+    until(cx, "review marks persisted", Duration::from_secs(5), |cx| {
+        fixture.state.read(cx).pending_writes == 0
+    })
+    .await;
+    let saved = fixture.store.snapshot().await.unwrap();
+    let reviewed = &saved.settings["reviewed_changes"][id.to_string()];
+    assert!(reviewed["notes.txt"].is_string());
+    assert!(reviewed.get("source.rs").is_none());
+    fs::write(root.join("z-large.txt"), "x".repeat(128 * 1024 + 1)).unwrap();
+    cx.dispatch_action(fixture.window.into(), commands::RefreshConversationDiff);
+    assert!(cx.read(|cx| {
+        commands::review_change_reason(
+            fixture.state.read(cx),
+            id,
+            "notes.txt",
+            reviewed["notes.txt"].as_str(),
+        )
+        .is_some()
+    }));
+    cx.update_window(fixture.window.into(), |_, window, cx| {
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    until(
+        cx,
+        "omitted file comparison",
+        Duration::from_secs(5),
+        |cx| {
+            fixture
+                .state
+                .read(cx)
+                .conversation_diff(id)
+                .is_some_and(|diff| {
+                    !diff.loading
+                        && diff.result.as_ref().is_some_and(|result| {
+                            result.as_ref().is_ok_and(|diff| diff.changed_files == 3)
+                        })
+                })
+        },
+    )
+    .await;
+    assert!(cx.read(|cx| {
+        commands::review_change_reason(fixture.state.read(cx), id, "z-large.txt", None).is_some()
+    }));
+    cx.simulate_keystrokes(fixture.window.into(), "shift-g r");
+    draw_changes(cx, &fixture).await;
+    assert!(
+        VisualTestContext::from_window(fixture.window.into(), cx)
+            .debug_bounds("review-change-z-large.txt")
+            .is_some()
+    );
+    assert!(!cx.read(|cx| reviewed_file(fixture.state.read(cx), id, "z-large.txt")));
+    fs::remove_file(root.join("z-large.txt")).unwrap();
+    fs::rename(root.join(".git"), root.join("hidden-git")).unwrap();
+    cx.dispatch_action(fixture.window.into(), commands::RefreshConversationDiff);
+    until(
+        cx,
+        "real Changes read error",
+        Duration::from_secs(5),
+        |cx| {
+            fixture
+                .state
+                .read(cx)
+                .conversation_diff(id)
+                .and_then(|diff| diff.result.as_ref())
+                .is_some_and(Result::is_err)
+        },
+    )
+    .await;
+    draw_changes(cx, &fixture).await;
+    assert!(
+        VisualTestContext::from_window(fixture.window.into(), cx)
+            .debug_bounds("review-change-notes.txt")
+            .is_none()
+    );
+    fs::rename(root.join("hidden-git"), root.join(".git")).unwrap();
+    fs::write(root.join("notes.txt"), "before\n").unwrap();
+    fs::remove_file(root.join("source.rs")).unwrap();
+    update_workspace(
+        cx,
+        fixture.window,
+        &fixture.workspace,
+        |workspace, window, cx| workspace.focus_region(Region::Thread, window, cx),
+    );
+    cx.dispatch_action(fixture.window.into(), commands::RefreshConversationDiff);
+    until(cx, "clean Changes", Duration::from_secs(5), |cx| {
+        fixture
+            .state
+            .read(cx)
+            .conversation_diff(id)
+            .and_then(|diff| diff.result.as_ref())
+            .is_some_and(|result| result.as_ref().is_ok_and(|diff| diff.changed_files == 0))
+    })
+    .await;
+    draw_changes(cx, &fixture).await;
+    assert!(cx.read(|cx| {
+        fixture.state.read(cx).snapshot.settings["reviewed_changes"][id.to_string()]
+            .as_object()
+            .is_some_and(|files| files.is_empty())
+    }));
+    quit(cx, &fixture).await;
+}
+
 #[gpui_kit::test]
 #[ignore = "requires disposable DROSTJE_RUNTIME_FIXTURE; native live diff sidebar, no provider turn"]
 async fn conversation_diff_sidebar_tracks_working_tree(cx: &mut TestAppContext) {
