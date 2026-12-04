@@ -75,6 +75,7 @@ impl AppState {
                     endpoint: server.endpoint(),
                     thread: id,
                     network_token: generation,
+                    parent: thread.subagent.as_ref().map(|link| link.parent),
                 });
         let session_dir = self
             .data_dir

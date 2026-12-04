@@ -635,6 +635,7 @@ impl Host {
                     thread,
                     network_token: runtime_generation,
                     remote: true,
+                    parent: None,
                 }),
             }))?;
             self.journal
