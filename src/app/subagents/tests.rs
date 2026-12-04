@@ -298,12 +298,15 @@ fn a_live_turn_reports_once_and_a_parent_stop_reports_nothing() {
         Settlement::NotLive,
         "exactly once"
     );
-    assert!(
-        !ledger.parent_stop(child),
-        "nothing runs, so nothing is stopped"
+    ledger.parent_stop(child, []);
+    ledger.turn_started(child, second);
+    assert_eq!(
+        ledger.settle(child, second),
+        Settlement::Report,
+        "a stop while nothing ran or started marks no later turn"
     );
     ledger.turn_started(child, second);
-    assert!(ledger.parent_stop(child));
+    ledger.parent_stop(child, []);
     assert_eq!(ledger.settle(child, second), Settlement::ParentStopped);
     ledger.turn_started(child, third);
     assert_eq!(ledger.settle(child, third), Settlement::Report);
@@ -311,6 +314,35 @@ fn a_live_turn_reports_once_and_a_parent_stop_reports_nothing() {
         Subagents::default().settle(child, third),
         Settlement::NotLive,
         "a reopened app never reports a turn it did not see start"
+    );
+}
+
+#[test]
+fn a_parent_stop_marks_the_turn_that_had_not_started_yet_and_no_other() {
+    let mut ledger = Subagents::default();
+    let child = Uuid::from_u128(10);
+    let (starting, abandoned, later) = (
+        Uuid::from_u128(31),
+        Uuid::from_u128(32),
+        Uuid::from_u128(33),
+    );
+    ledger.parent_stop(child, [starting]);
+    ledger.turn_started(child, starting);
+    assert_eq!(ledger.settle(child, starting), Settlement::ParentStopped);
+    ledger.parent_stop(child, [abandoned]);
+    ledger.turn_started(child, later);
+    ledger.turn_started(child, abandoned);
+    assert_eq!(
+        ledger.settle(child, abandoned),
+        Settlement::Report,
+        "a turn started in between forgets the stopped attempt"
+    );
+    ledger.parent_stop(child, [abandoned]);
+    ledger.turn_started(child, later);
+    assert_eq!(
+        ledger.settle(child, later),
+        Settlement::Report,
+        "an attempt that never became a turn stops nothing else"
     );
 }
 

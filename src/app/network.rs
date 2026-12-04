@@ -613,6 +613,12 @@ impl AppState {
                     && self.thread_in_space(thread, member.space)
             })
     }
+    pub(super) fn network_turn_starting(&self, thread: ThreadId) -> Option<Uuid> {
+        self.network
+            .runtimes
+            .get(&thread)
+            .and_then(|runtime| runtime.preparing)
+    }
     pub(super) fn network_delivery_in_flight(&self, thread: ThreadId) -> bool {
         self.network.runtimes.get(&thread).is_some_and(|runtime| {
             runtime.claiming || runtime.lease.is_some() || runtime.preparing.is_some()
@@ -957,7 +963,7 @@ impl AppState {
         }
     }
 
-    fn dispatch_network_claim(
+    pub(super) fn dispatch_network_claim(
         &mut self,
         thread: ThreadId,
         generation: Uuid,

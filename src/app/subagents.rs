@@ -258,18 +258,22 @@ pub(super) struct Subagents {
 impl Subagents {
     pub(super) fn turn_started(&mut self, child: ThreadId, turn: Uuid) {
         self.live.insert(child, turn);
-        self.parent_stops.retain(|(stopped, _)| *stopped != child);
+        self.parent_stops
+            .retain(|(stopped, stopped_turn)| *stopped != child || *stopped_turn == turn);
     }
 
     pub(super) fn live_turn(&self, child: ThreadId) -> Option<Uuid> {
         self.live.get(&child).copied()
     }
 
-    pub(super) fn parent_stop(&mut self, child: ThreadId) -> bool {
-        match self.live.get(&child) {
-            Some(turn) => self.parent_stops.insert((child, *turn)),
-            None => false,
-        }
+    pub(super) fn parent_stop(
+        &mut self,
+        child: ThreadId,
+        starting: impl IntoIterator<Item = Uuid>,
+    ) {
+        let live = self.live.get(&child).copied();
+        self.parent_stops
+            .extend(live.into_iter().chain(starting).map(|turn| (child, turn)));
     }
 
     pub(super) fn settle(&mut self, child: ThreadId, turn: Uuid) -> Settlement {
@@ -436,7 +440,12 @@ impl AppState {
         if let Some(reason) = self.stop_subagent_reason(child) {
             return Err(reason);
         }
-        let interrupted = self.subagents.parent_stop(child);
+        let interrupted = self.active_threads.contains(&child);
+        let starting = self
+            .network_turn_starting(child)
+            .into_iter()
+            .chain(self.artifact_turn_starting(child));
+        self.subagents.parent_stop(child, starting);
         self.stop_subagent(child);
         Ok(json!({
             "child": child,
