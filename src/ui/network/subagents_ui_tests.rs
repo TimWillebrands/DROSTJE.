@@ -309,6 +309,21 @@ fn subagents_render_every_state_and_enter_opens_the_selected_child(cx: &mut Test
                 );
             }
             assert!(window.find(format!("stop-subagent-{running}")).visible());
+            let elapsed_right = |id: ThreadId| window.find(format!("subagent-elapsed-{id}")).bounds().right();
+            let column = elapsed_right(running);
+            for id in [queued, completed, failed, stopped, unknown] {
+                assert_eq!(
+                    elapsed_right(id),
+                    column,
+                    "elapsed for {id} lines up with the running row's elapsed"
+                );
+            }
+            let stop = window.find(format!("stop-subagent-{running}")).bounds();
+            let row = window.find(format!("subagent-row-{running}")).bounds();
+            assert!(
+                stop.left() >= column && stop.right() <= row.right(),
+                "the Stop button sits between the elapsed column and the row's edge: {stop:?}, column ends at {column:?}, row {row:?}"
+            );
             assert!(window.try_find(format!("stop-subagent-{queued}")).is_none());
             assert!(
                 window
@@ -468,6 +483,17 @@ fn stop_runs_from_the_palette_only_for_a_running_subagent(cx: &mut TestAppContex
     assert!(
         matches!(runtime.try_recv(), Ok(ConversationCommand::Interrupt)),
         "Stop Subagent interrupts the child's turn"
+    );
+    keys(cx, &f, "shift-g");
+    cx.update_window(f.window, |_, window, cx| {
+        window.click(format!("stop-subagent-{running}"), cx)
+    })
+    .unwrap();
+    frames(cx, &f);
+    assert_eq!(selected_row(cx, &f), Some(running));
+    assert!(
+        matches!(runtime.try_recv(), Ok(ConversationCommand::Interrupt)),
+        "the row's Stop button runs Stop Subagent for its own row"
     );
 }
 
