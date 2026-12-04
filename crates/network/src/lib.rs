@@ -1,4 +1,5 @@
 mod coordination;
+pub mod subagents;
 
 pub use coordination::{InboundPolicy, Priority};
 use coordination::{MessageOptions, Waiter};
@@ -15,6 +16,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use drostje_store::Store;
+use subagents::Report;
 
 pub const SETTING: &str = "space_network";
 pub const MAX_BODY_BYTES: usize = 8192;
@@ -101,6 +103,8 @@ pub struct NetworkMessage {
     pub exchange: Option<Uuid>,
     #[serde(default)]
     pub expect_reply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<Report>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +212,7 @@ enum Command {
     Call(Uuid, Action, Reply<Value>),
     Claim(Uuid, Reply<Option<DeliveryBatch>>),
     Finish(Uuid, DeliveryOutcome, Reply<()>),
+    Report(Uuid, Uuid, Report, String, Reply<Uuid>),
 }
 
 impl Network {
@@ -301,6 +306,17 @@ impl Network {
             .await
     }
 
+    pub async fn report(
+        &self,
+        child: Uuid,
+        parent: Uuid,
+        report: Report,
+        body: String,
+    ) -> Result<Uuid> {
+        self.request(|reply| Command::Report(child, parent, report, body, reply))
+            .await
+    }
+
     async fn request<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T> {
         let (reply, response) = async_channel::bounded(1);
         self.commands
@@ -373,6 +389,9 @@ impl Actor {
                 }
                 Command::Finish(attempt, outcome, reply) => {
                     let _ = reply.try_send(self.finish(attempt, outcome).await);
+                }
+                Command::Report(child, parent, report, body, reply) => {
+                    let _ = reply.try_send(self.report(child, parent, report, body).await);
                 }
             }
             self.resolve_waiters().await;
@@ -793,6 +812,39 @@ impl Actor {
         self.commit(next).await
     }
 
+    async fn report(
+        &mut self,
+        child: Uuid,
+        parent: Uuid,
+        report: Report,
+        body: String,
+    ) -> Result<Uuid> {
+        self.healthy()?;
+        validate_report(&report)?;
+        ensure!(child != parent, "A Subagent cannot report to itself");
+        let sender = self
+            .snapshot
+            .members
+            .iter()
+            .find(|member| member.thread == child)
+            .context("Subagent is not a joined member of the Space network")?
+            .clone();
+        let recipient = self
+            .snapshot
+            .members
+            .iter()
+            .find(|member| member.thread == parent && member.space == sender.space)
+            .context("Parent Conversation is not a joined member of the Subagent's Space")?
+            .clone();
+        let mut options = MessageOptions::new(Priority::Normal);
+        options.report = Some(report);
+        let response = self
+            .send(sender, vec![recipient], body, false, options)
+            .await?;
+        serde_json::from_value(response["message"]["id"].clone())
+            .context("Read the report message identity")
+    }
+
     async fn send(
         &mut self,
         sender: Member,
@@ -851,6 +903,7 @@ impl Actor {
             reply_to: options.reply_to,
             exchange: options.exchange,
             expect_reply: options.expect_reply,
+            report: options.report,
             deliveries: recipients
                 .into_iter()
                 .map(|recipient| Delivery {
@@ -990,6 +1043,7 @@ fn recipient_message(message: &NetworkMessage, delivery: &Delivery) -> NetworkMe
         reply_to: message.reply_to,
         exchange: message.exchange,
         expect_reply: message.expect_reply,
+        report: message.report.clone(),
     }
 }
 
@@ -1082,6 +1136,17 @@ fn validate_body(body: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_report(report: &Report) -> Result<()> {
+    ensure!(
+        report
+            .outcome
+            .reason()
+            .is_none_or(|reason| reason.len() <= MAX_CONTEXT_BYTES),
+        "Report reason exceeds {MAX_CONTEXT_BYTES} bytes"
+    );
+    Ok(())
+}
+
 fn validate_context(
     title: &str,
     project: &str,
@@ -1134,6 +1199,9 @@ fn validate_snapshot(snapshot: &NetworkSnapshot) -> Result<()> {
             message.sender_name.len() <= MAX_CONTEXT_BYTES && message.created_at.len() <= 128,
             "Oversized saved message metadata"
         );
+        if let Some(report) = &message.report {
+            validate_report(report)?;
+        }
         ensure!(
             !message.deliveries.is_empty() && message.deliveries.len() <= MAX_MEMBERS,
             "Invalid saved delivery count"
@@ -1221,6 +1289,7 @@ fn validate_snapshot(snapshot: &NetworkSnapshot) -> Result<()> {
 #[cfg(test)]
 mod tests {
     include!("coordination_tests.rs");
+    include!("subagents_tests.rs");
     use super::*;
     use drostje_store::StoreError;
     use std::{
