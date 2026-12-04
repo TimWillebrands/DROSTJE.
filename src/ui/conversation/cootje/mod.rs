@@ -1,15 +1,19 @@
+mod drip;
+mod edges;
 mod field;
 mod poses;
 mod rain;
 mod scene;
+mod tracers;
 
 pub(in crate::ui) use poses::Pose;
 
 use crate::ui::theme;
 use gpui_kit::{component::ActiveTheme, *};
 use poses::{CYCLE_TICKS, Poses, STEPS, Shot};
-use scene::{Ink, Polarity, Stage};
+use scene::{Ink, Plate, Polarity, Stage};
 use std::{
+    rc::Rc,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
@@ -17,6 +21,8 @@ use std::{
 const FPS: f32 = 12.;
 const TEXT_REMS: f32 = 0.75;
 const LINE_HEIGHT: f32 = 1.1;
+const CACHED_PLATES: usize = 4;
+const WHITE_STEPS: usize = 16;
 const PRINTABLE: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
 
 static RAIN_STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -124,19 +130,76 @@ impl Metrics {
     }
 }
 
-fn blend(body: Hsla, pale: Hsla, white: u8, strength: u8) -> Hsla {
-    let (body, pale, white) = (body.to_rgb(), pale.to_rgb(), f32::from(white) / 255.);
+#[derive(Clone, Copy, PartialEq)]
+struct PlateKey {
+    stage: Stage,
+    shot: Shot,
+    polarity: Polarity,
+}
+
+#[derive(Default)]
+struct Prepared {
+    plates: Vec<(PlateKey, Rc<Plate>)>,
+    metrics: Option<(Font, Pixels, Rc<Metrics>)>,
+}
+
+impl Global for Prepared {}
+
+fn metrics(look: &Look, window: &Window, cx: &mut App) -> Option<Rc<Metrics>> {
+    let prepared = cx.default_global::<Prepared>();
+    if let Some((face, size, metrics)) = &prepared.metrics
+        && *face == look.face
+        && *size == look.size
+    {
+        return Some(metrics.clone());
+    }
+    let metrics = Rc::new(Metrics::measure(look, window)?);
+    prepared.metrics = Some((look.face.clone(), look.size, metrics.clone()));
+    Some(metrics)
+}
+
+fn plate(key: PlateKey, poses: &Poses, cx: &mut App) -> Rc<Plate> {
+    let plates = &mut cx.default_global::<Prepared>().plates;
+    if let Some(ix) = plates.iter().position(|(cached, _)| *cached == key) {
+        let hit = plates.remove(ix);
+        plates.insert(0, hit);
+    } else {
+        let plate = Rc::new(key.stage.plate(poses, key.shot, key.polarity));
+        plates.insert(0, (key, plate));
+        plates.truncate(CACHED_PLATES);
+    }
+    plates[0].1.clone()
+}
+
+fn blend(body: Hsla, pale: Hsla, white: f32) -> Hsla {
+    let (body, pale) = (body.to_rgb(), pale.to_rgb());
     let channel = |body: f32, pale: f32| body + (pale - body) * white;
     Hsla::from(Rgba {
         r: channel(body.r, pale.r),
         g: channel(body.g, pale.g),
         b: channel(body.b, pale.b),
-        a: channel(body.a, pale.a) * f32::from(strength) / 255.,
+        a: channel(body.a, pale.a),
     })
 }
 
-fn paint(bounds: Bounds<Pixels>, look: &Look, poses: &Poses, moment: Moment, window: &mut Window) {
-    let Some(metrics) = Metrics::measure(look, window) else {
+fn palette(look: &Look) -> [Hsla; WHITE_STEPS + 1] {
+    std::array::from_fn(|step| blend(look.body, look.pale, step as f32 / WHITE_STEPS as f32))
+}
+
+fn tint(palette: &[Hsla; WHITE_STEPS + 1], ink: Ink) -> Hsla {
+    palette[(usize::from(ink.white) * WHITE_STEPS + 127) / 255]
+        .opacity(f32::from(ink.strength) / 255.)
+}
+
+fn paint(
+    bounds: Bounds<Pixels>,
+    look: &Look,
+    poses: &Poses,
+    moment: Moment,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(metrics) = metrics(look, window, cx) else {
         return;
     };
     let columns = (bounds.size.width / metrics.cell.width) as usize;
@@ -147,6 +210,19 @@ fn paint(bounds: Bounds<Pixels>, look: &Look, poses: &Poses, moment: Moment, win
         metrics.cell.width / metrics.cell.height,
         look.upper_share,
     );
+    let shot = match moment {
+        Moment::Held(shot) | Moment::Raining { shot, .. } => shot,
+    };
+    let plate = plate(
+        PlateKey {
+            stage,
+            shot,
+            polarity: look.polarity,
+        },
+        poses,
+        cx,
+    );
+    let palette = palette(look);
     let left = (bounds.size.width - metrics.cell.width * columns as f32) / 2.;
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         let mut put = |column: usize, row: usize, ink: Ink| {
@@ -163,14 +239,12 @@ fn paint(bounds: Bounds<Pixels>, look: &Look, poses: &Poses, moment: Moment, win
                 *face,
                 *glyph,
                 look.size,
-                blend(look.body, look.pale, ink.white, ink.strength),
+                tint(&palette, ink),
             );
         };
         match moment {
-            Moment::Held(shot) => stage.hold(poses, shot, look.polarity, &mut put),
-            Moment::Raining { shot, tick, gain } => {
-                stage.rain(poses, shot, look.polarity, tick, gain, &mut put)
-            }
+            Moment::Held(_) => plate.hold(&mut put),
+            Moment::Raining { tick, gain, .. } => plate.rain(tick, gain, &mut put),
         }
     });
 }
@@ -178,7 +252,7 @@ fn paint(bounds: Bounds<Pixels>, look: &Look, poses: &Poses, moment: Moment, win
 fn backdrop(look: Look, poses: Arc<Poses>, moment: Moment) -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        move |bounds, (), window, _| paint(bounds, &look, &poses, moment, window),
+        move |bounds, (), window, cx| paint(bounds, &look, &poses, moment, window, cx),
     )
     .size_full()
 }
