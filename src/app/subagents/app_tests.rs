@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::network::Request;
-use crate::network::{InboundPolicy, Member, Network, Peer};
+use crate::network::{DeliveryBatch, InboundPolicy, Member, Network, NetworkMessage, Peer};
 use crate::store::Store;
 use gpui_kit::{Entity, TestAppContext};
 use std::prelude::rust_2024::test;
@@ -928,6 +928,145 @@ fn a_user_stop_reports_stopped_and_a_parent_stop_reports_nothing(cx: &mut TestAp
         "a stopped first prompt is never sent"
     );
     assert_eq!(status_of(&f, cx, parent.id, waiting), RowStatus::Queued);
+}
+
+fn a_parent_stop_before_the_turn_starts(
+    cx: &mut TestAppContext,
+    deliver: impl FnOnce(&Fixture, &mut TestAppContext, &Runtime, ThreadId) -> Uuid,
+) {
+    let f = open(cx);
+    let parent = parent(&f, cx, "omp", None);
+    let runtime = spawned(
+        &f,
+        cx,
+        &parent,
+        json!({"prompt": "One", "request_id": "one"}),
+    );
+    let child = runtime.id;
+    f.state.update(cx, |state, _| join(state, child));
+    let first = start_turn(&f, cx, &runtime);
+    settle(&f, cx, child, first, TurnOutcome::Completed);
+    assert_eq!(reports(drain(&f)).len(), 1);
+
+    let attempt = deliver(&f, cx, &runtime, parent.id);
+    f.state.update(cx, |state, _| {
+        assert!(state.active_threads.contains(&child));
+        assert_eq!(state.subagents.live_turn(child), None);
+    });
+    assert_eq!(status_of(&f, cx, parent.id, child), RowStatus::Running);
+
+    let stopped = call(
+        &f,
+        cx,
+        parent.id,
+        parent.token,
+        json!({"action": "stop", "child": child}),
+    )
+    .unwrap();
+    assert!(interrupted(&runtime.native));
+    drain(&f);
+    f.state.update(cx, |state, cx| {
+        state.receive_conversation(
+            child,
+            ConversationEvent::PeerDelivery {
+                attempt,
+                outcome: harness::PeerDeliveryOutcome::Accepted,
+            },
+            cx,
+        );
+        state.receive_conversation(
+            child,
+            ConversationEvent::PeerTurnStarted {
+                request_id: attempt,
+            },
+            cx,
+        );
+    });
+    settle(&f, cx, child, attempt, TurnOutcome::Interrupted);
+    let sent = reports(drain(&f));
+    assert!(
+        sent.is_empty(),
+        "the parent asked for this stop (reply {stopped}), yet it was sent {:?}",
+        sent.iter().map(|sent| &sent.2.outcome).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        stopped["status"], "stopping",
+        "the runtime was interrupted, so nothing waits in a queue"
+    );
+    let recorded = thread(&f, cx, child).subagent.unwrap().turn.unwrap();
+    assert_eq!(
+        (recorded.request_id, recorded.outcome),
+        (attempt, Some(SubagentOutcome::Stopped))
+    );
+}
+
+#[gpui_kit::test]
+fn a_parent_stop_of_a_peer_turn_that_has_not_started_yet_is_stopping_and_reports_nothing(
+    cx: &mut TestAppContext,
+) {
+    a_parent_stop_before_the_turn_starts(cx, |f, cx, runtime, parent| {
+        let child = runtime.id;
+        let space = f
+            .state
+            .read_with(cx, |state, _| state.thread_space(child).unwrap());
+        let message: NetworkMessage = serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "space": space,
+            "sender": parent,
+            "sender_name": "Parent on omp",
+            "body": "Also check the tests",
+            "broadcast": false,
+            "created_at": "2026-12-04T10:00:00Z",
+            "deliveries": [],
+            "priority": "normal",
+        }))
+        .unwrap();
+        let attempt = Uuid::new_v4();
+        f.state.update(cx, |state, _| {
+            assert!(state.network_delivery_enabled(child));
+            let generation = state.conversations[&child].generation;
+            state.dispatch_network_claim(
+                child,
+                generation,
+                Ok(Some(DeliveryBatch {
+                    attempt,
+                    recipient: child,
+                    messages: vec![message],
+                })),
+            );
+        });
+        wait(
+            cx,
+            "the peer delivery to reach the runtime",
+            |_| match runtime.native.try_recv() {
+                Ok(ConversationCommand::DeliverPeer(delivery)) => {
+                    (delivery.attempt == attempt).then_some(())
+                }
+                Ok(_) | Err(_) => None,
+            },
+        );
+        attempt
+    });
+}
+
+#[gpui_kit::test]
+fn a_parent_stop_of_an_artifact_turn_that_has_not_started_yet_is_stopping_and_reports_nothing(
+    cx: &mut TestAppContext,
+) {
+    a_parent_stop_before_the_turn_starts(cx, |f, cx, runtime, _| {
+        let answer = crate::browser::ChannelEvent::parse(
+            r#"__DROSTJE_CHANNEL__{"v":1,"id":"e1","type":"answer","data":{"scope":"crate"}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        f.state.update(cx, |state, _| {
+            state.artifact_events(runtime.id, Uuid::new_v4(), "Scope".into(), vec![answer]);
+        });
+        match runtime.native.try_recv() {
+            Ok(ConversationCommand::DeliverPeer(delivery)) => delivery.attempt,
+            other => panic!("expected an artifact delivery, got {other:?}"),
+        }
+    });
 }
 
 #[gpui_kit::test]
