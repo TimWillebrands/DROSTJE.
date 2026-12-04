@@ -7,6 +7,7 @@
 #import <ghostty.h>
 #include "process_activity.h"
 #include "native_input.h"
+#include "backing_scale.h"
 
 extern bool drost_ghostty_config_command(ghostty_config_t, const char *const *, size_t);
 extern void drost_ghostty_config_theme(ghostty_config_t, const uint8_t *);
@@ -316,8 +317,7 @@ void gpui_ghostty_surface_set_frame(
     double parent_height = NSHeight(state->parent.bounds);
     [state->view setFrame:NSMakeRect(x, parent_height - y - height, width, height)];
     double scale = state->parent.window.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor;
-    ghostty_surface_set_content_scale(state->surface, scale, scale);
-    ghostty_surface_set_size(state->surface, (uint32_t)(width * scale), (uint32_t)(height * scale));
+    gpui_ghostty_apply_backing_scale(state->view, state->surface, width, height, scale);
     ghostty_surface_refresh(state->surface);
 }
 
