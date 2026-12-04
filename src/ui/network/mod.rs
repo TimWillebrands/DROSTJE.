@@ -1,4 +1,7 @@
-pub(super) mod agents;
+mod subagent_rows;
+pub(in crate::ui) mod subagents;
+
+pub(in crate::ui) use subagents::Follow;
 
 use super::{
     commands::{self, Command, button},
@@ -9,7 +12,6 @@ use crate::{
     model::ThreadId,
     network::{DeliveryState, InboundPolicy, Member, NetworkMessage, Priority},
 };
-use agents::Activity;
 use gpui_kit::{
     component::{
         ActiveTheme, IndexPath, Sizable,
@@ -27,9 +29,9 @@ use gpui_kit::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum View {
+    Subagents,
     Members,
     Messages,
-    Thread,
 }
 
 #[derive(Clone)]
@@ -233,9 +235,10 @@ pub(super) struct NetworkPanel {
     focus: FocusHandle,
     revision: Option<(u64, Option<crate::model::SpaceId>)>,
     list: Entity<ListState<NetworkList>>,
+    subagents: Entity<ListState<subagent_rows::SubagentRows>>,
+    tick: Option<Task<()>>,
     inspection_focus: FocusHandle,
     inspection_scroll: ScrollHandle,
-    activity: agents::ActivityCache,
     _subscriptions: Vec<Subscription>,
 }
 impl NetworkPanel {
@@ -259,13 +262,33 @@ impl NetworkPanel {
                 cx,
             )
         });
+        let subagents = cx.new(|cx| {
+            ListState::new(
+                subagent_rows::SubagentRows::new(id, owner.clone()),
+                window,
+                cx,
+            )
+        });
         let inspection_focus = cx.focus_handle();
         let subscriptions = vec![
             cx.subscribe_in(
                 &state,
                 window,
-                move |this, _, event: &PresentationChange, window, cx| {
-                    if matches!(event, PresentationChange::Thread(thread) if *thread == id) {
+                move |this, state, event: &PresentationChange, window, cx| {
+                    let thread = match event {
+                        PresentationChange::Thread(thread)
+                        | PresentationChange::Transcript(thread) => *thread,
+                        _ => return,
+                    };
+                    let ours = thread == id
+                        || state.read(cx).snapshot.threads.iter().any(|candidate| {
+                            candidate.id == thread
+                                && candidate
+                                    .subagent
+                                    .as_ref()
+                                    .is_some_and(|link| link.parent == id)
+                        });
+                    if ours {
                         this.sync(window, cx);
                         cx.notify();
                     }
@@ -286,13 +309,14 @@ impl NetworkPanel {
             id,
             state,
             owner,
-            view: View::Members,
+            view: View::Subagents,
             focus: cx.focus_handle(),
             revision: None,
             list,
+            subagents,
+            tick: None,
             inspection_focus,
             inspection_scroll: ScrollHandle::new(),
-            activity: agents::ActivityCache::default(),
             _subscriptions: subscriptions,
         };
         panel.sync(window, cx);
@@ -309,13 +333,83 @@ impl NetworkPanel {
         self.focus(window, cx);
         cx.notify();
     }
-    pub(super) fn follow_thread_activity(&mut self, cx: &mut Context<Self>) {
-        self.view = View::Thread;
+    pub(super) fn follow_subagents(&mut self, cx: &mut Context<Self>) {
+        self.view = View::Subagents;
         self.revision = None;
         self.inspection_scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
+    pub(super) fn shows_subagents(&self) -> bool {
+        self.view == View::Subagents
+    }
+    pub(super) fn selected_subagent(&self, cx: &App) -> Option<ThreadId> {
+        self.subagents
+            .read(cx)
+            .delegate()
+            .list
+            .selected()
+            .map(|row| row.thread)
+    }
+    fn sync_subagents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let rows = state.subagent_rows(self.id);
+        let start_reason = state.subagent_start_reason(self.id);
+        self.subagents.update(cx, |list, cx| {
+            let delegate = list.delegate_mut();
+            delegate.list.set_rows(rows);
+            delegate.start_reason = start_reason;
+            let path = delegate.selected_path();
+            if list.selected_index() != path {
+                list.set_selected_index(path, window, cx);
+            }
+            cx.notify();
+        });
+    }
+    fn move_subagent_selection(
+        &mut self,
+        delta: isize,
+        edge: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.subagents.update(cx, |list, cx| {
+            let delegate = list.delegate_mut();
+            if edge {
+                delegate.list.select_edge(delta > 0);
+            } else {
+                delegate.list.move_selection(delta);
+            }
+            let Some(path) = delegate.selected_path() else {
+                return;
+            };
+            list.set_selected_index(Some(path), window, cx);
+            list.scroll_to_item(path, ScrollStrategy::Center, window, cx);
+        });
+        cx.notify();
+    }
+    fn schedule_tick(&mut self, cx: &mut Context<Self>) {
+        if self.tick.is_some()
+            || self.view != View::Subagents
+            || !self.subagents.read(cx).delegate().list.has_ticking_rows()
+        {
+            return;
+        }
+        self.tick = Some(cx.spawn(async move |panel, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(1))
+                .await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.tick = None;
+                panel.subagents.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            });
+        }));
+    }
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view == View::Subagents {
+            self.sync_subagents(window, cx);
+            return;
+        }
         let state = self.state.read(cx);
         let space = state.thread_space(self.id);
         let revision = (state.network.revision, space);
@@ -347,12 +441,11 @@ impl NetworkPanel {
                 .cloned()
                 .map(Row::Message)
                 .collect(),
-            View::Thread => Vec::new(),
+            View::Subagents => Vec::new(),
         };
         let empty = match self.view {
-            View::Members => "No agents have joined this Space network",
+            View::Members | View::Subagents => "No agents have joined this Space network",
             View::Messages => "Direct messages and broadcasts will appear here",
-            View::Thread => "No local agent activity",
         };
         self.list.update(cx, |list, cx| {
             let selected = list
@@ -372,7 +465,11 @@ impl NetworkPanel {
         });
     }
     fn navigate(&mut self, delta: isize, edge: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view == View::Thread || self.inspection_focus.is_focused(window) {
+        if self.view == View::Subagents {
+            self.move_subagent_selection(delta, edge, window, cx);
+            return;
+        }
+        if self.inspection_focus.is_focused(window) {
             if edge {
                 if delta < 0 {
                     self.inspection_scroll.set_offset(point(px(0.), px(0.)));
@@ -408,15 +505,87 @@ impl NetworkPanel {
 }
 impl Focusable for NetworkPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.view == View::Thread {
-            self.focus.clone()
-        } else {
-            self.list.focus_handle(cx)
+        match self.view {
+            View::Subagents => self.subagents.focus_handle(cx),
+            View::Members | View::Messages => self.list.focus_handle(cx),
         }
     }
 }
+impl NetworkPanel {
+    fn run(&self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let (thread, owner) = (self.id, self.owner.clone());
+        window.defer(cx, move |window, cx| {
+            let _ = owner.update(cx, |workspace, cx| {
+                workspace
+                    .state
+                    .update(cx, |state, _| state.select_thread(thread));
+                workspace.execute(command, window, cx);
+            });
+        });
+    }
+
+    fn render_subagents(&self, cx: &App) -> AnyElement {
+        let list = &self.subagents.read(cx).delegate().list;
+        let summary = (!list.is_empty()).then(|| {
+            let running = match list.running_count() {
+                0 => "None running".to_owned(),
+                count => format!("{count} running"),
+            };
+            h_flex()
+                .flex_shrink_0()
+                .px_2()
+                .py_1()
+                .gap_2()
+                .items_center()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .id("subagents-running")
+                        .debug_selector(|| "subagents-running".into())
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .child(running),
+                )
+                .children(list.total_spend_label().map(|total| {
+                    div()
+                        .id("subagents-tokens")
+                        .debug_selector(|| "subagents-tokens".into())
+                        .test_support()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(total)
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "Token spend across this Conversation's Subagents",
+                            )
+                            .build(window, cx)
+                        })
+                }))
+        });
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .children(summary)
+            .child(
+                div()
+                    .id(SharedString::from(format!("subagents-{}", self.id)))
+                    .key_context(subagent_rows::LIST_CONTEXT)
+                    .flex_1()
+                    .min_h_0()
+                    .child(List::new(&self.subagents).small()),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for NetworkPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.schedule_tick(cx);
         let state = self.state.read(cx);
         let joined = state.network_joined(self.id);
         let pending = state.network.pending.contains(&self.id);
@@ -464,9 +633,9 @@ impl Render for NetworkPanel {
                 .text_xs().text_color(cx.theme().muted_foreground))
             .when_some(state.network.error.clone(), |header, error| header.child(Alert::error("network-error", error).small()));
         let selected_view = match self.view {
-            View::Members => 0,
-            View::Messages => 1,
-            View::Thread => 2,
+            View::Subagents => 0,
+            View::Members => 1,
+            View::Messages => 2,
         };
         let owner = self.owner.clone();
         let thread = self.id;
@@ -474,15 +643,15 @@ impl Render for NetworkPanel {
             .segmented()
             .selected_index(selected_view)
             .children([
+                Tab::new().label("Subagents"),
                 Tab::new().label("Members"),
                 Tab::new().label("Messages"),
-                Tab::new().label("Thread activity"),
             ])
             .on_click(move |ix, window, cx| {
                 let command = match ix {
-                    0 => Command::ShowNetworkMembers,
-                    1 => Command::ShowNetworkMessages,
-                    _ => Command::ShowThreadAgents,
+                    0 => Command::ShowSubagents,
+                    1 => Command::ShowNetworkMembers,
+                    _ => Command::ShowNetworkMessages,
                 };
                 let _ = owner.update(cx, |workspace, cx| {
                     workspace
@@ -491,20 +660,8 @@ impl Render for NetworkPanel {
                     workspace.execute(command, window, cx);
                 });
             });
-        let content = if self.view == View::Thread {
-            let empty = Activity::default();
-            let activity = match state.conversations.get(&self.id) {
-                Some(session) => self
-                    .activity
-                    .get(session, state.active_threads.contains(&self.id)),
-                None => &empty,
-            };
-            crate::ui::workspace::thread_sidebar::agent_activity(
-                activity,
-                &self.inspection_scroll,
-                cx,
-            )
-            .into_any_element()
+        let content = if self.view == View::Subagents {
+            self.render_subagents(cx)
         } else {
             let detail = self
                 .list
@@ -574,6 +731,11 @@ impl Render for NetworkPanel {
             }))
             .on_action(
                 cx.listener(|this, _: &commands::OpenSelection, window, cx| {
+                    if this.view == View::Subagents {
+                        this.run(Command::OpenSubagent, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     let is_message = this
                         .list
                         .read(cx)
@@ -592,6 +754,14 @@ impl Render for NetworkPanel {
                     cx.stop_propagation();
                 }),
             )
+            .on_action(cx.listener(|this, _: &commands::OpenSubagent, window, cx| {
+                this.run(Command::OpenSubagent, window, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &commands::StopSubagent, window, cx| {
+                this.run(Command::StopSubagent, window, cx);
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|this, _: &commands::Dismiss, window, cx| {
                 if this.inspection_focus.is_focused(window) {
                     this.focus(window, cx);
@@ -763,3 +933,6 @@ fn detail_view(
 
 #[cfg(all(test, feature = "runtime-qa"))]
 mod tests;
+
+#[cfg(all(test, feature = "runtime-qa"))]
+mod subagents_ui_tests;

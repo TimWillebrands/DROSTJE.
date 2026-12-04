@@ -1,4 +1,5 @@
-use crate::harness::{ContextUsage, LimitWindow, UsageLimit};
+use crate::app::SpendStatus;
+use crate::harness::{ContextUsage, LimitWindow, TokenSpend, UsageLimit};
 use gpui_kit::{
     component::{ActiveTheme, Sizable, h_flex, progress::ProgressCircle, tooltip::Tooltip},
     *,
@@ -68,6 +69,80 @@ pub(super) fn usage_meters(
     meters
 }
 
+pub(super) fn spend_meter(status: SpendStatus, harness: &str, cx: &App) -> AnyElement {
+    let (label, tooltip) = spend_text(status, harness);
+    div()
+        .id("token-spend")
+        .test_support()
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(label)
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .into_any_element()
+}
+
+pub(in crate::ui) fn spend_label(status: SpendStatus) -> String {
+    match status {
+        SpendStatus::NoneYet => "– tok".into(),
+        SpendStatus::Complete(tokens) => tokens_label(tokens.total(), false),
+        SpendStatus::Partial(tokens) => tokens_label(tokens.total(), true),
+        SpendStatus::Unavailable => "tok n/a".into(),
+    }
+}
+
+pub(in crate::ui) fn tokens_label(total: u64, at_least: bool) -> String {
+    format!(
+        "{}{} tok",
+        compact_tokens(total),
+        if at_least { "+" } else { "" }
+    )
+}
+
+pub(in crate::ui) fn spend_text(status: SpendStatus, harness: &str) -> (String, String) {
+    let tooltip = match status {
+        SpendStatus::NoneYet => "Token spend: none reported yet".into(),
+        SpendStatus::Complete(tokens) => format!(
+            "Token spend: {} tokens\n{}",
+            compact_tokens(tokens.total()),
+            spend_breakdown(tokens)
+        ),
+        SpendStatus::Partial(tokens) => format!(
+            "Token spend: at least {} tokens\nPartial: spend from before the Conversation resumed, or that {harness} didn't report, isn't counted\n{}",
+            compact_tokens(tokens.total()),
+            spend_breakdown(tokens)
+        ),
+        SpendStatus::Unavailable => {
+            format!("Token spend unavailable: {harness} doesn't report tokens spent")
+        }
+    };
+    (spend_label(status), tooltip)
+}
+
+fn spend_breakdown(tokens: TokenSpend) -> String {
+    let detail = |parts: &[(&str, Option<u64>)]| {
+        let parts: Vec<String> = parts
+            .iter()
+            .filter_map(|(label, value)| Some(format!("{label} {}", compact_tokens((*value)?))))
+            .collect();
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", parts.join(", "))
+        }
+    };
+    format!(
+        "Input {}{}\nOutput {}{}",
+        compact_tokens(tokens.input),
+        detail(&[
+            ("cache read", tokens.cache_read),
+            ("cache write", tokens.cache_write)
+        ]),
+        compact_tokens(tokens.output),
+        detail(&[("reasoning", tokens.reasoning)]),
+    )
+}
+
 fn context_percent(usage: ContextUsage) -> f32 {
     (usage.used_tokens as f64 * 100. / usage.max_tokens.max(1) as f64).clamp(0., 100.) as f32
 }
@@ -119,9 +194,57 @@ fn compact_duration(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ContextUsage, Duration, LimitWindow, SystemTime, UsageLimit, compact_duration,
-        compact_tokens, context_percent, limit_description,
+        ContextUsage, Duration, LimitWindow, SpendStatus, SystemTime, TokenSpend, UsageLimit,
+        compact_duration, compact_tokens, context_percent, limit_description, spend_text,
     };
+
+    #[test]
+    fn token_spend_reads_compactly_with_its_breakdown_and_status_wording() {
+        let tokens = TokenSpend {
+            input: 108_000,
+            output: 4_400,
+            cache_read: Some(96_000),
+            cache_write: Some(2_500),
+            reasoning: None,
+        };
+        assert_eq!(
+            spend_text(SpendStatus::Complete(tokens), "Claude Code"),
+            (
+                "112k tok".to_owned(),
+                "Token spend: 112k tokens\nInput 108k (cache read 96k, cache write 2.5k)\nOutput 4.4k"
+                    .to_owned()
+            )
+        );
+        let (label, tooltip) = spend_text(SpendStatus::Partial(tokens), "Codex");
+        assert_eq!(label, "112k+ tok");
+        assert!(tooltip.starts_with("Token spend: at least 112k tokens\nPartial: "));
+        assert!(tooltip.contains("that Codex didn't report"));
+        assert_eq!(
+            spend_text(SpendStatus::NoneYet, "OMP"),
+            (
+                "– tok".to_owned(),
+                "Token spend: none reported yet".to_owned()
+            )
+        );
+        assert_eq!(
+            spend_text(SpendStatus::Unavailable, "OpenCode"),
+            (
+                "tok n/a".to_owned(),
+                "Token spend unavailable: OpenCode doesn't report tokens spent".to_owned()
+            )
+        );
+        let reasoning = TokenSpend {
+            input: 900,
+            output: 50,
+            cache_read: None,
+            cache_write: None,
+            reasoning: Some(20),
+        };
+        assert_eq!(
+            spend_text(SpendStatus::Complete(reasoning), "Pi").1,
+            "Token spend: 950 tokens\nInput 900\nOutput 50 (reasoning 20)"
+        );
+    }
 
     #[test]
     fn usage_figures_read_compactly() {
@@ -193,5 +316,60 @@ mod tests {
             };
             assert_eq!(usage_meters(Some(context), &limits, now, cx).len(), 3);
         });
+    }
+
+    #[cfg(feature = "runtime-qa")]
+    #[gpui_kit::test]
+    fn token_spend_renders_every_status_in_both_themes(cx: &mut gpui_kit::TestAppContext) {
+        use super::spend_meter;
+        use gpui_kit::{
+            AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
+            TestSupportExt, Window,
+            component::{Root, Theme, ThemeMode, h_flex},
+            div,
+            test::TestWindowExt,
+        };
+        struct SpendRow;
+        impl Render for SpendRow {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let tokens = TokenSpend {
+                    input: 1_000,
+                    output: 10,
+                    ..Default::default()
+                };
+                h_flex().children(
+                    [
+                        ("none-yet", SpendStatus::NoneYet, "OMP"),
+                        ("complete", SpendStatus::Complete(tokens), "Codex"),
+                        ("partial", SpendStatus::Partial(tokens), "Claude Code"),
+                        ("unavailable", SpendStatus::Unavailable, "OpenCode"),
+                    ]
+                    .map(|(scope, status, harness)| {
+                        div()
+                            .id(scope)
+                            .test_support()
+                            .child(spend_meter(status, harness, cx))
+                    }),
+                )
+            }
+        }
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|window, cx| {
+            let row = cx.new(|_| SpendRow);
+            Root::new(row, window, cx)
+        });
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            cx.update_window(window.into(), |_, window, cx| {
+                Theme::change(mode, Some(window), cx);
+                window.render_frame(cx);
+                for scope in ["none-yet", "complete", "partial", "unavailable"] {
+                    assert!(
+                        window.within(scope).find("token-spend").visible(),
+                        "{scope} in {mode:?}"
+                    );
+                }
+            })
+            .unwrap();
+        }
     }
 }

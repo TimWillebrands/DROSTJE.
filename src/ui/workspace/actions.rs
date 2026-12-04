@@ -207,9 +207,20 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &ShowNetworkMessages, w, cx| {
             this.execute(Command::ShowNetworkMessages, w, cx)
         }))
-        .on_action(cx.listener(|this, _: &ShowThreadAgents, w, cx| {
-            this.execute(Command::ShowThreadAgents, w, cx)
-        }))
+        .on_action(
+            cx.listener(|this, _: &ShowSubagents, w, cx| {
+                this.execute(Command::ShowSubagents, w, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &OpenSubagent, w, cx| this.execute(Command::OpenSubagent, w, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &StopSubagent, w, cx| this.execute(Command::StopSubagent, w, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &OpenParent, w, cx| this.execute(Command::OpenParent, w, cx)),
+        )
         .on_action(cx.listener(|this, _: &LeaveSpaceNetwork, w, cx| {
             this.execute(Command::LeaveSpaceNetwork, w, cx)
         }))

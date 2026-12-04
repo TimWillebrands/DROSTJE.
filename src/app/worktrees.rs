@@ -48,6 +48,63 @@ pub enum RemovalFailure {
     Other(String),
 }
 
+pub(super) type WorktreeGate = Arc<smol::lock::Mutex<()>>;
+
+pub(super) struct WorktreePlan {
+    gate: WorktreeGate,
+    id: WorktreeId,
+    project_id: ProjectId,
+    created_by: ThreadId,
+    data_dir: PathBuf,
+    root: PathBuf,
+    base: String,
+    taken: HashSet<String>,
+    branches: HashSet<String>,
+}
+
+impl WorktreePlan {
+    pub(super) async fn create_in_turn(self) -> Result<Worktree> {
+        let gate = self.gate.clone();
+        let _turn = gate.lock().await;
+        smol::unblock(move || self.create()).await
+    }
+
+    fn create(self) -> Result<Worktree> {
+        let Self {
+            gate: _,
+            id,
+            project_id,
+            created_by,
+            data_dir,
+            root,
+            base,
+            taken,
+            branches,
+        } = self;
+        let codename = naming::unique_codename(id, |name| {
+            taken.contains(name) || naming::worktree_dir(&data_dir, &root, name).exists()
+        });
+        let path = naming::worktree_dir(&data_dir, &root, &codename);
+        let branch = naming::unique_branch(&naming::initial_branch(&codename), |name| {
+            branches.contains(name) || platform::branch_exists(&root, name).unwrap_or(true)
+        })
+        .context("Every branch name for this worktree is taken")?;
+        let path = platform::create_worktree(&root, &path, &branch, &base)?;
+        Ok(Worktree {
+            id,
+            project_id,
+            path,
+            codename,
+            branch,
+            base,
+            named: false,
+            created_by,
+            created_at: platform::now(),
+            removed_at: None,
+        })
+    }
+}
+
 impl AppState {
     pub fn worktree(&self, id: WorktreeId) -> Option<&Worktree> {
         self.snapshot.worktrees.iter().find(|w| w.id == id)
@@ -343,59 +400,73 @@ impl AppState {
             branches.contains(&base),
             "Choose an existing local branch as the base."
         );
-        let taken: HashSet<String> = self
-            .snapshot
-            .worktrees
-            .iter()
-            .filter(|worktree| worktree.project_id == project_id)
-            .map(|worktree| worktree.codename.clone())
-            .collect();
+        let plan = self.worktree_plan(&project, base.clone(), branches, Uuid::new_v4());
         let request = Uuid::new_v4();
-        let id = Uuid::new_v4();
-        let created_by = Uuid::new_v4();
-        let data_dir = self.data_dir.clone();
-        let root = project.root.clone();
         self.worktree_request = Some(WorktreeRequest {
             id: request,
             kind: WorktreeRequestKind::Create {
                 project: project_id,
-                base: base.clone(),
+                base,
             },
             status: WorktreeRequestStatus::Pending,
         });
         let sender = self.events.clone();
         smol::spawn(async move {
-            let result = smol::unblock(move || -> Result<Worktree> {
-                let codename = naming::unique_codename(id, |name| {
-                    taken.contains(name) || naming::worktree_dir(&data_dir, &root, name).exists()
-                });
-                let path = naming::worktree_dir(&data_dir, &root, &codename);
-                let branch = naming::unique_branch(&naming::initial_branch(&codename), |name| {
-                    branches.contains(name) || platform::branch_exists(&root, name).unwrap_or(true)
-                })
-                .context("Every branch name for this worktree is taken")?;
-                let path = platform::create_worktree(&root, &path, &branch, &base)?;
-                Ok(Worktree {
-                    id,
-                    project_id,
-                    path,
-                    codename,
-                    branch,
-                    base,
-                    named: false,
-                    created_by,
-                    created_at: platform::now(),
-                    removed_at: None,
-                })
-            })
-            .await
-            .map_err(|error| format!("{error:#}"));
+            let result = plan
+                .create_in_turn()
+                .await
+                .map_err(|error| format!("{error:#}"));
             let _ = sender
                 .send(AppEvent::WorktreeCreated(request, result.map(Box::new)))
                 .await;
         })
         .detach();
         Ok(request)
+    }
+
+    pub(super) fn worktree_plan(
+        &mut self,
+        project: &Project,
+        base: String,
+        branches: HashSet<String>,
+        created_by: ThreadId,
+    ) -> WorktreePlan {
+        WorktreePlan {
+            gate: self.worktree_gates.entry(project.id).or_default().clone(),
+            id: Uuid::new_v4(),
+            project_id: project.id,
+            created_by,
+            data_dir: self.data_dir.clone(),
+            root: project.root.clone(),
+            base,
+            taken: self
+                .snapshot
+                .worktrees
+                .iter()
+                .filter(|worktree| worktree.project_id == project.id)
+                .map(|worktree| worktree.codename.clone())
+                .collect(),
+            branches,
+        }
+    }
+
+    pub(super) fn discard_created_worktree(&self, worktree: &Worktree) {
+        let Some(root) = self
+            .snapshot
+            .projects
+            .iter()
+            .find(|project| project.id == worktree.project_id)
+            .map(|project| project.root.clone())
+        else {
+            return;
+        };
+        let path = worktree.path.clone();
+        let branch = worktree.branch.clone();
+        smol::unblock(move || {
+            let _ = platform::remove_worktree(&root, &path, false);
+            let _ = platform::delete_branch(&root, &branch);
+        })
+        .detach();
     }
 
     pub(super) fn worktree_created(
@@ -432,17 +503,8 @@ impl AppState {
                     None
                 };
                 match (blocked, project) {
-                    (Some(reason), project) => {
-                        if let Some(project) = project {
-                            let root = project.root;
-                            let path = worktree.path.clone();
-                            let branch = worktree.branch.clone();
-                            smol::unblock(move || {
-                                let _ = platform::remove_worktree(&root, &path, false);
-                                let _ = platform::delete_branch(&root, &branch);
-                            })
-                            .detach();
-                        }
+                    (Some(reason), _) => {
+                        self.discard_created_worktree(&worktree);
                         WorktreeRequestStatus::Failed(reason)
                     }
                     (None, Some(project)) => {
@@ -902,3 +964,6 @@ impl AppState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

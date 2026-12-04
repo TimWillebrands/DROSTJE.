@@ -855,6 +855,7 @@ mod tests {
             execution_started: true,
             pull_request: None,
             issues: Vec::new(),
+            subagent: None,
             draft: "Keep this unsent draft".into(),
             attachments: Vec::new(),
             submission: Some(json!({"recovery": "never replay"})),

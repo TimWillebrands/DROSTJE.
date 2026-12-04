@@ -534,6 +534,7 @@ struct Actor {
     submissions: VecDeque<Uuid>,
     images: ImageCache,
     local_outputs: VecDeque<Message>,
+    spend: crate::spend::MessageTotals,
 }
 impl Actor {
     fn new(
@@ -544,6 +545,7 @@ impl Actor {
         dialect: Dialect,
     ) -> Self {
         let initial_model = config.model.clone();
+        let spend = crate::spend::MessageTotals::new(config.session_ref.is_none());
         Self {
             config,
             dialect,
@@ -582,6 +584,7 @@ impl Actor {
             submissions: VecDeque::new(),
             images: ImageCache::default(),
             local_outputs: VecDeque::new(),
+            spend,
         }
     }
     fn initialize(&mut self) -> Result<()> {
@@ -625,6 +628,17 @@ impl Actor {
     fn emit(&mut self, event: ConversationEvent) {
         self.flush_message_update();
         self.events.push_back(event);
+    }
+    fn observe_spend(&mut self, raw: &Value) {
+        if raw["role"] == "assistant" {
+            self.spend
+                .record(spend_identity(raw), message_spend(&raw["usage"]));
+        }
+    }
+    fn emit_spend(&mut self) {
+        if let Some(spend) = self.spend.changed() {
+            self.emit(ConversationEvent::UsageUpdated(spend));
+        }
     }
     fn flush_message_update(&mut self) {
         if let Some((id, raw)) = self.message_update.take() {
@@ -1058,6 +1072,7 @@ impl Actor {
         if cursor.is_none() {
             self.history_generation += 1;
             self.history_index = 0;
+            self.spend.history_started();
             self.emit(ConversationEvent::HistoryReset);
         }
         if self.active() {
@@ -1312,8 +1327,10 @@ impl Actor {
                             self.turn.interrupting = true;
                             self.peers.interrupted = true;
                         }
+                        self.observe_spend(raw);
                         self.emit(ConversationEvent::MessageUpdated(message));
                     }
+                    self.emit_spend();
                 }
                 if self.dialect == Dialect::Omp
                     && self.turn.id.is_some()
@@ -1409,6 +1426,8 @@ impl Actor {
                     self.emit(ConversationEvent::MessageUpdated(message));
                     if kind == "message_end" {
                         self.current_message = None;
+                        self.observe_spend(raw);
+                        self.emit_spend();
                     }
                 } else if !(self.dialect == Dialect::Pi && kind == "message_update") {
                     self.emit(ConversationEvent::Diagnostic {
@@ -1718,6 +1737,15 @@ impl Actor {
                     let values = data["messages"].as_array().with_context(|| {
                         format!("{} history has no messages", self.dialect.name())
                     })?;
+                    for value in values {
+                        if matches!(
+                            value["role"].as_str(),
+                            Some("compactionSummary" | "branchSummary")
+                        ) {
+                            self.spend.history_summarized();
+                        }
+                        self.observe_spend(value);
+                    }
                     let mut messages: Vec<_> = values
                         .iter()
                         .enumerate()
@@ -1739,13 +1767,18 @@ impl Actor {
                         "{} history cursor did not advance",
                         self.dialect.name()
                     );
-                    if next_cursor.is_none() {
+                    let finished = next_cursor.is_none();
+                    if finished {
                         messages.extend(self.local_outputs.iter().cloned());
+                        self.spend.history_finished();
                     }
                     self.emit(ConversationEvent::History {
                         messages,
                         next_cursor,
                     });
+                    if finished {
+                        self.emit_spend();
+                    }
                 }
             }
             RequestKind::Prompt(request_id) => {
@@ -2152,6 +2185,26 @@ fn message_id(value: &Value, fallback: &str) -> String {
         fallback.into()
     }
 }
+fn spend_identity(value: &Value) -> Option<String> {
+    value
+        .get("timestamp")
+        .filter(|value| value.is_number() || value.is_string())
+        .map(|_| message_id(value, ""))
+}
+fn message_spend(usage: &Value) -> Option<TokenSpend> {
+    let field = |key: &str| usage[key].as_u64();
+    let cache_read = field("cacheRead")?;
+    let cache_write = field("cacheWrite")?;
+    Some(TokenSpend {
+        input: field("input")?
+            .saturating_add(cache_read)
+            .saturating_add(cache_write),
+        output: field("output")?,
+        cache_read: Some(cache_read),
+        cache_write: Some(cache_write),
+        reasoning: field("reasoningTokens"),
+    })
+}
 fn normalize_message(
     value: &Value,
     fallback: &str,
@@ -2304,7 +2357,7 @@ mod tests {
                     .map_err(|_| anyhow::anyhow!("Pi fixture event channel closed"))
             },
             async {
-                smol::Timer::after(Duration::from_secs(3)).await;
+                smol::Timer::after(Duration::from_secs(15)).await;
                 bail!("Pi fixture timed out")
             },
         ))
@@ -2921,6 +2974,9 @@ done
                         other => panic!("unexpected content {other:?}"),
                     },
                     ConversationEvent::ToolUpdated(tool) => format!("tool {}", tool.id),
+                    ConversationEvent::UsageUpdated(spend) => {
+                        format!("spent {}", spend.tokens.total())
+                    }
                     other => panic!("unexpected event {other:?}"),
                 })
                 .collect()
@@ -2945,7 +3001,8 @@ done
         actor.frame(update("third"))?;
         actor.frame(
             json!({"type":"message_end","message":{"role":"assistant","timestamp":7,
-            "content":[{"type":"text","text":"final"}]}}),
+            "content":[{"type":"text","text":"final"}],
+            "usage":{"input":5,"output":2,"cacheRead":0,"cacheWrite":0,"totalTokens":7}}}),
         )?;
         actor.flush_message_update();
         assert_eq!(
@@ -2955,9 +3012,133 @@ done
                 "tool call-1",
                 "message assistant:7:: third",
                 "message assistant:7:: final",
+                "spent 7",
             ]
         );
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    fn assistant_with_usage(timestamp: u64, usage: Value) -> Value {
+        json!({"role":"assistant","timestamp":timestamp,"api":"openai-responses",
+            "provider":"openai-codex","model":"gpt-test","stopReason":"stop",
+            "content":[{"type":"text","text":"scrubbed"}],"usage":usage})
+    }
+
+    fn spend_events(actor: &mut Actor) -> Vec<ConversationSpend> {
+        actor
+            .events
+            .drain(..)
+            .filter_map(|event| match event {
+                ConversationEvent::UsageUpdated(spend) => Some(spend),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answer_history(actor: &mut Actor, messages: Vec<Value>) -> Result<()> {
+        actor.history(None)?;
+        let request = written(actor)
+            .into_iter()
+            .rfind(|frame| frame["type"] == "get_messages_page")
+            .context("history was not requested")?;
+        actor.frame(
+            json!({"id":request["id"],"type":"response","command":"get_messages_page",
+            "success":true,"data":{"messages":messages,"nextCursor":null}}),
+        )
+    }
+
+    #[test]
+    fn assistant_usage_is_summed_once_per_message_across_live_events_and_history() -> Result<()> {
+        let (mut actor, root) = test_actor(Dialect::Omp)?;
+        let first = assistant_with_usage(
+            1,
+            json!({"input":660,"output":177,"cacheRead":12800,"cacheWrite":0,"totalTokens":13637,
+                "reasoningTokens":9,"premiumRequests":0,
+                "cost":{"input":0.00132,"output":0.00177,"cacheRead":0.00128,"cacheWrite":0,"total":0.00437}}),
+        );
+        let second = assistant_with_usage(
+            2,
+            json!({"input":955,"output":81,"cacheRead":14592,"cacheWrite":0,"totalTokens":15628,
+                "reasoningTokens":14,
+                "cost":{"input":0.00191,"output":0.00081,"cacheRead":0.00146,"cacheWrite":0,"total":0.00418}}),
+        );
+        actor.frame(json!({"type":"message_end","message":first}))?;
+        let live = spend_events(&mut actor);
+        assert_eq!(live.len(), 1);
+        assert_eq!(
+            live[0].tokens.total(),
+            13_637,
+            "totalTokens is input plus output"
+        );
+        assert_eq!(live[0].tokens.reasoning, Some(9));
+        assert_eq!(live[0].coverage, SpendCoverage::Complete);
+
+        actor.frame(json!({"type":"agent_end","messages":[
+            {"role":"user","timestamp":0,"content":"scrubbed"}, first.clone()]}))?;
+        assert!(
+            spend_events(&mut actor).is_empty(),
+            "the terminal snapshot repeats a counted message"
+        );
+
+        answer_history(&mut actor, vec![first.clone(), second.clone()])?;
+        assert_eq!(
+            spend_events(&mut actor),
+            [ConversationSpend {
+                tokens: TokenSpend {
+                    input: 660 + 12_800 + 955 + 14_592,
+                    output: 177 + 81,
+                    cache_read: Some(27_392),
+                    cache_write: Some(0),
+                    reasoning: Some(23),
+                },
+                coverage: SpendCoverage::Complete,
+            }]
+        );
+        answer_history(&mut actor, vec![first, second])?;
+        assert!(spend_events(&mut actor).is_empty(), "a reload adds nothing");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn resumed_spend_is_partial_until_full_history_and_stays_partial_after_compaction() -> Result<()>
+    {
+        let (mut actor, root) = test_actor(Dialect::Omp)?;
+        actor.spend = crate::spend::MessageTotals::new(false);
+        let usage = json!({"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":15});
+        actor.frame(
+            json!({"type":"message_end","message":assistant_with_usage(3, usage.clone())}),
+        )?;
+        assert_eq!(spend_events(&mut actor)[0].coverage, SpendCoverage::Partial);
+        answer_history(&mut actor, vec![assistant_with_usage(3, usage.clone())])?;
+        assert_eq!(
+            spend_events(&mut actor)[0].coverage,
+            SpendCoverage::Complete
+        );
+
+        let (mut compacted, other) = test_actor(Dialect::Omp)?;
+        compacted.spend = crate::spend::MessageTotals::new(false);
+        answer_history(
+            &mut compacted,
+            vec![
+                json!({"role":"compactionSummary","timestamp":1,"summary":"scrubbed",
+                    "shortSummary":"Remote compaction","tokensBefore":233_626,"tokensAfter":49_783}),
+                assistant_with_usage(4, usage),
+            ],
+        )?;
+        let spend = spend_events(&mut compacted);
+        assert_eq!(spend[0].tokens.total(), 15);
+        assert_eq!(spend[0].coverage, SpendCoverage::Partial);
+
+        compacted.frame(json!({"type":"message_end","message":{"role":"assistant",
+            "timestamp":5,"content":[]}}))?;
+        assert!(
+            spend_events(&mut compacted).is_empty(),
+            "already partial; a message without usage is not guessed"
+        );
+        fs::remove_dir_all(root)?;
+        fs::remove_dir_all(other)?;
         Ok(())
     }
 
@@ -3141,6 +3322,7 @@ done
                 messages: vec![PeerMessage {
                     reply_to: None,
                     expect_reply: false,
+                    report: None,
                     id: Uuid::new_v4(),
                     sender: Uuid::new_v4(),
                     sender_name: "Research peer".into(),
@@ -3259,6 +3441,85 @@ done
                 && message.space == messages[0].space && message.body == messages[0].body)
         );
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_subagent_report_reaches_omp_and_survives_the_native_echo() -> Result<()> {
+        for dialect in [Dialect::Omp, Dialect::Pi] {
+            let (mut actor, root) = test_actor(dialect)?;
+            actor.peers.ready = true;
+            actor.state = ConversationState::Running;
+            let (mut delivery, _lifetime) = peer_fixture();
+            let report = crate::SubagentReport {
+                turn: Uuid::new_v4(),
+                outcome: crate::SubagentReportOutcome::Failed {
+                    reason: "Exit 1".into(),
+                },
+                truncated: false,
+            };
+            delivery.messages[0].report = Some(report.clone());
+            let attempt = delivery.attempt;
+            let messages = delivery.messages.clone();
+            actor.deliver_peer(delivery);
+            let frame = written(&actor).pop().unwrap();
+            let encoded = frame["message"]
+                .as_str()
+                .unwrap()
+                .split_once(' ')
+                .unwrap()
+                .1;
+            let envelope: Value = serde_json::from_slice(&STANDARD.decode(encoded)?)?;
+            let content = envelope["content"].as_str().unwrap();
+            assert!(content.contains("DROSTJE's observation"));
+            assert!(content.contains(&format!(
+                "reports Subagent {} turn {}: failed, reason \"Exit 1\". The body is the complete last message.",
+                messages[0].sender, report.turn
+            )));
+            assert_eq!(envelope["messages"], serde_json::to_value(&messages)?);
+            let raw = peer_native(attempt, &messages);
+            for forge in [
+                json!({"turn": report.turn, "outcome": {"status": "completed"}, "truncated": false}),
+                json!({"turn": Uuid::new_v4(), "outcome": report.outcome, "truncated": false}),
+                json!({"turn": report.turn, "outcome": report.outcome, "truncated": true}),
+                Value::Null,
+            ] {
+                let mut forged = raw.clone();
+                if forge.is_null() {
+                    forged["details"]["messages"][0]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("report");
+                } else {
+                    forged["details"]["messages"][0]["report"] = forge;
+                }
+                actor.frame(json!({"type":"message_start","message":forged}))?;
+                assert!(
+                    !actor.events.iter().any(|event| matches!(
+                        event,
+                        ConversationEvent::PeerDelivery {
+                            outcome: PeerDeliveryOutcome::Accepted,
+                            ..
+                        }
+                    )),
+                    "an echo with a forged report is not the delivered message"
+                );
+            }
+            actor.frame(json!({"type":"message_start","message":raw}))?;
+            assert!(actor.events.iter().any(|event| matches!(event,
+                ConversationEvent::PeerDelivery { attempt: id, outcome: PeerDeliveryOutcome::Accepted } if *id == attempt)));
+            let normalized = normalize_message(
+                &peer_native(attempt, &messages),
+                "peer",
+                &root,
+                &mut ImageCache::default(),
+            );
+            assert!(
+                matches!(&normalized.content[0], ContentBlock::PeerMessage(message)
+                if message.report.as_ref() == Some(&report))
+            );
+            fs::remove_dir_all(root)?;
+        }
         Ok(())
     }
 

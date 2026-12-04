@@ -88,6 +88,7 @@ fn make_delivery(attempt: Uuid) -> (async_channel::Sender<()>, PeerDelivery) {
             messages: vec![PeerMessage {
                 reply_to: None,
                 expect_reply: false,
+                report: None,
                 id: Uuid::new_v4(),
                 sender: Uuid::new_v4(),
                 sender_name: "A \"peer\"".into(),
@@ -1230,5 +1231,34 @@ fn live_inbox_is_probed_rarely_and_only_writes_in_flight_keep_the_loop_ticking()
         !inbox.busy(),
         "a written frame awaits native evidence on stdout"
     );
+    Ok(())
+}
+
+#[test]
+fn a_subagent_report_reaches_claude_inside_the_peer_envelope() -> Result<()> {
+    let fixture = SocketFixture::new()?;
+    let mut inbox = fixture.inbox();
+    let attempt = Uuid::new_v4();
+    let (_cancel, mut delivery) = make_delivery(attempt);
+    let report = crate::SubagentReport {
+        turn: Uuid::new_v4(),
+        outcome: crate::SubagentReportOutcome::Unknown {
+            reason: "Runtime stopped before the turn reported an end".into(),
+        },
+        truncated: true,
+    };
+    delivery.messages[0].report = Some(report.clone());
+    let sender = delivery.messages[0].sender;
+    inbox.send(delivery)?;
+    let frame = fixture.transmit(&mut inbox, attempt)?;
+    let body = frame["message"]["content"].as_str().unwrap();
+    assert!(body.contains("DROSTJE's observation"));
+    assert!(body.contains(&format!(
+        "reports Subagent {sender} turn {}: unknown, reason \"Runtime stopped before the turn reported an end\". DROSTJE truncated the body",
+        report.turn
+    )));
+    assert_eq!(body.matches("</cross-session-message>").count(), 1);
+    let (_, messages) = inbox.observe(&echo(attempt));
+    assert_eq!(messages[0].1[0].report, Some(report));
     Ok(())
 }

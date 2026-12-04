@@ -25,11 +25,16 @@ use persistence::Write;
 pub use phones::{PHONE_SERVER_SETTING, PHONE_TOKEN_ENV_SETTING, PairedPhone, PhonePairingStatus};
 mod project_diff;
 mod session;
-pub use session::ConversationSession;
+pub use session::{ConversationSession, SpendStatus};
 mod issues;
 mod setup;
 mod shutdown;
 mod spaces;
+mod subagents;
+pub use subagents::{
+    NOT_A_SUBAGENT, PARENT_ARCHIVED, RowStatus, STOP_RUNNING_SUBAGENTS_FIRST,
+    SUBAGENT_CANNOT_START_SUBAGENTS, SUBAGENT_NOT_RUNNING, SubagentRow,
+};
 mod threads;
 mod tracker;
 pub(crate) use issues::IssueContext;
@@ -38,8 +43,8 @@ pub use transcript::{CallRef, harness_note_hidden, trailing_calls};
 mod worktrees;
 use crate::harness::{
     self, CommandCatalog, ContentBlock, ContextUsage, ConversationCommand, ConversationEvent,
-    ConversationHandle, ConversationState, Message, ModelChoice, ToolActivity, TurnOutcome,
-    UsageLimit, UserAnswer, UserRequest, UserRequestKind,
+    ConversationHandle, ConversationSpend, ConversationState, Message, ModelChoice, SpendCoverage,
+    TokenSpend, ToolActivity, TurnOutcome, UsageLimit, UserAnswer, UserRequest, UserRequestKind,
 };
 use crate::{model::*, platform, store::Store};
 pub use activity::{ThreadActivity, ThreadCondition};
@@ -131,9 +136,11 @@ pub struct AppState {
     pub worktree_request: Option<WorktreeRequest>,
     pub commit_subject: Option<commit::CommitSubjectRequest>,
     pub worktree_heads: HashMap<WorktreeId, Option<String>>,
+    worktree_gates: HashMap<ProjectId, worktrees::WorktreeGate>,
     branch_lists: HashMap<ProjectId, BranchList>,
     renaming_worktrees: HashSet<WorktreeId>,
     inspecting_worktrees: HashSet<WorktreeId>,
+    subagents: subagents::Subagents,
     writes: async_channel::Sender<Write>,
 }
 
@@ -358,9 +365,11 @@ impl AppState {
             worktree_request: None,
             commit_subject: None,
             worktree_heads: HashMap::new(),
+            worktree_gates: HashMap::new(),
             branch_lists: HashMap::new(),
             renaming_worktrees: HashSet::new(),
             inspecting_worktrees: HashSet::new(),
+            subagents: subagents::Subagents::default(),
             active_threads: HashSet::new(),
             unseen_turns: activity::UnseenTurns::default(),
             owned_launches: HashSet::new(),

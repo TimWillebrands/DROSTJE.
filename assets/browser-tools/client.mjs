@@ -12,13 +12,14 @@ export function registerBrowserTools(api, schema) {
   for (const tool of tools) {
     api.registerTool({
       name: tool.name,
-      label: { browser: "DROSTJE Browser", network: "Space network", complete_artifact: "Complete Artifact" }[tool.name] ?? "Show Artifact",
+      label: { browser: "DROSTJE Browser", network: "Space network", subagents: "Subagents", complete_artifact: "Complete Artifact" }[tool.name] ?? "Show Artifact",
       description: tool.description,
       parameters: schema(tool.inputSchema),
       loadMode: "essential",
       async execute(_toolCallId, args, signal, _onUpdate, ctx) {
-        if (tool.name === "network" && !networkToken) {
-          throw new Error("Space network requires a live runtime capability");
+        const capability = tool.name === "network" || tool.name === "subagents";
+        if (capability && !networkToken) {
+          throw new Error(`${tool.name === "network" ? "Space network" : "Subagents"} requires a live runtime capability`);
         }
         const timeout = AbortSignal.timeout(35_000);
         const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -30,7 +31,7 @@ export function registerBrowserTools(api, schema) {
             name: tool.name,
             arguments: args,
             cwd: ctx.cwd,
-            ...(tool.name === "network" ? { network_token: networkToken } : {}),
+            ...(capability ? { network_token: networkToken } : {}),
           }),
           signal: requestSignal,
         });

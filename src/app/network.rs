@@ -1,6 +1,7 @@
 use super::*;
 use crate::network::{
-    Action, DeliveryBatch, DeliveryOutcome, DeliveryState, Network, NetworkSnapshot, Peer,
+    Action, DeliveryBatch, DeliveryOutcome, DeliveryState, Network, NetworkMessage,
+    NetworkSnapshot, Peer, subagents,
 };
 
 #[derive(Default)]
@@ -73,9 +74,16 @@ impl NetworkState {
     pub(super) fn drain(&self) -> Option<NetworkDrain> {
         self.requests.clone().map(NetworkDrain)
     }
+
+    #[cfg(all(test, feature = "runtime-qa"))]
+    pub(super) fn capture_requests(&mut self) -> async_channel::Receiver<Request> {
+        let (requests, work) = async_channel::unbounded();
+        self.requests = Some(requests);
+        work
+    }
 }
 
-enum Request {
+pub(super) enum Request {
     Sync(Vec<Peer>),
     Barrier(async_channel::Sender<std::result::Result<(), String>>),
     Membership {
@@ -99,6 +107,13 @@ enum Request {
         attempt: Uuid,
         outcome: DeliveryOutcome,
     },
+    Report {
+        peers: Vec<Peer>,
+        child: ThreadId,
+        parent: ThreadId,
+        report: subagents::Report,
+        body: String,
+    },
 }
 enum Update {
     Snapshot(Arc<NetworkSnapshot>),
@@ -114,6 +129,7 @@ enum Update {
         result: std::result::Result<Option<DeliveryBatch>, String>,
     },
     Failed(String),
+    Notice(String),
 }
 
 pub(super) type PeerContext<'a> = (
@@ -267,6 +283,26 @@ impl AppState {
                                 .await;
                         }
                     }
+                    Request::Report {
+                        peers,
+                        child,
+                        parent,
+                        report,
+                        body,
+                    } => {
+                        let result = async {
+                            network.sync(peers).await?;
+                            network.report(child, parent, report, body).await
+                        }
+                        .await;
+                        if let Err(error) = result {
+                            let _ = updates
+                                .send(Update::Notice(format!(
+                                    "The Subagent's report was not sent to its parent: {error:#}"
+                                )))
+                                .await;
+                        }
+                    }
                 }
             }
         })
@@ -319,6 +355,7 @@ impl AppState {
                                 this.network.error = Some(error);
                                 this.pause_all_network_delivery();
                             }
+                            Update::Notice(text) => this.notice(NoticeLevel::Warning, text),
                         }
                         this.network.revision = this.network.revision.wrapping_add(1);
                         for thread in &this.snapshot.threads {
@@ -490,7 +527,7 @@ impl AppState {
                     .find(|member| member.thread == *thread)
                     .is_none_or(|member| self.thread_in_space(*thread, member.space));
                 (!live
-                    || !self.open_threads.contains(thread)
+                    || !self.network_attended(*thread)
                     || !self.network_context_eligible(*thread)
                     || !same_space)
                     .then_some(*thread)
@@ -508,6 +545,17 @@ impl AppState {
             ));
             self.pause_all_network_delivery();
         }
+    }
+
+    pub fn network_attended(&self, thread: ThreadId) -> bool {
+        self.open_threads.contains(&thread)
+            || self
+                .snapshot
+                .threads
+                .iter()
+                .find(|candidate| candidate.id == thread)
+                .and_then(|candidate| candidate.subagent.as_ref())
+                .is_some_and(|link| self.open_threads.contains(&link.parent))
     }
 
     pub fn network_joined(&self, thread: ThreadId) -> bool {
@@ -539,7 +587,7 @@ impl AppState {
         if self.shutting_down
             || self.storage_error.is_some()
             || self.network.snapshot.error.is_some()
-            || !self.open_threads.contains(&thread)
+            || !self.network_attended(thread)
             || !self.network_context_eligible(thread)
         {
             return false;
@@ -564,6 +612,12 @@ impl AppState {
                     && member.automatic
                     && self.thread_in_space(thread, member.space)
             })
+    }
+    pub(super) fn network_turn_starting(&self, thread: ThreadId) -> Option<Uuid> {
+        self.network
+            .runtimes
+            .get(&thread)
+            .and_then(|runtime| runtime.preparing)
     }
     pub(super) fn network_delivery_in_flight(&self, thread: ThreadId) -> bool {
         self.network.runtimes.get(&thread).is_some_and(|runtime| {
@@ -627,7 +681,7 @@ impl AppState {
     }
 
     fn network_runtime_reason(&self, thread: ThreadId) -> Option<String> {
-        if !self.open_threads.contains(&thread) {
+        if !self.network_attended(thread) {
             return Some("Open this Thread before enabling automatic delivery".into());
         }
         let Some(session) = self.conversations.get(&thread) else {
@@ -791,6 +845,69 @@ impl AppState {
         cx.emit(PresentationChange::Thread(thread));
     }
 
+    pub(super) fn join_subagent(&mut self, child: ThreadId) -> std::result::Result<(), String> {
+        if let Some(reason) = self.network_membership_reason(child) {
+            return Err(reason);
+        }
+        let activation = self
+            .conversations
+            .get(&child)
+            .map(|session| session.generation)
+            .map(|generation| {
+                let activation = Uuid::new_v4();
+                self.runtime_network(child, generation).activation = Some(activation);
+                (generation, activation)
+            });
+        let request = Request::Membership {
+            peers: self.network_peers(),
+            thread: child,
+            joined: true,
+            activation,
+        };
+        let requests = self
+            .network
+            .requests
+            .as_ref()
+            .ok_or_else(|| "Network is unavailable".to_owned())?;
+        requests
+            .try_send(request)
+            .map_err(|error| format!("Network membership could not be queued: {error}"))?;
+        self.network.pending.insert(child);
+        Ok(())
+    }
+
+    pub(super) fn send_subagent_report(
+        &mut self,
+        child: ThreadId,
+        parent: ThreadId,
+        report: subagents::Report,
+        body: String,
+    ) {
+        let request = Request::Report {
+            peers: self.network_peers(),
+            child,
+            parent,
+            report,
+            body,
+        };
+        let queued = match &self.network.requests {
+            Some(requests) => requests
+                .try_send(request)
+                .map_err(|error| error.to_string()),
+            None => Err(self
+                .network
+                .error
+                .clone()
+                .unwrap_or_else(|| "Network is unavailable".into())),
+        };
+        if let Err(error) = queued {
+            self.notice(
+                NoticeLevel::Warning,
+                format!("The Subagent's report was not sent to its parent: {error}"),
+            );
+        }
+    }
+
     pub(super) fn schedule_network_delivery(&mut self) {
         let recipients: HashSet<_> = self
             .network
@@ -846,7 +963,7 @@ impl AppState {
         }
     }
 
-    fn dispatch_network_claim(
+    pub(super) fn dispatch_network_claim(
         &mut self,
         thread: ThreadId,
         generation: Uuid,
@@ -916,20 +1033,7 @@ impl AppState {
         };
         let (admission, cancelled) = async_channel::bounded(1);
         let attempt = batch.attempt;
-        let messages = batch
-            .messages
-            .into_iter()
-            .map(|message| harness::PeerMessage {
-                id: message.id,
-                sender: message.sender,
-                sender_name: message.sender_name,
-                space: message.space,
-                body: message.body,
-                reply_to: message.reply_to,
-                expect_reply: message.expect_reply,
-                origin: harness::ContextOrigin::Peer,
-            })
-            .collect();
+        let messages = batch.messages.into_iter().map(peer_message).collect();
         let idle = !self.active_threads.contains(&thread);
         let runtime = self.runtime_network(thread, generation);
         runtime.lease = Some(DeliveryLease {
@@ -1115,6 +1219,26 @@ impl AppState {
         }
     }
 
+    pub(super) fn runtime_caller(
+        &self,
+        thread: ThreadId,
+        token: Uuid,
+    ) -> std::result::Result<(), String> {
+        if self.shutting_down || self.storage_error.is_some() {
+            return Err(
+                "Agent tools are unavailable while shutting down or storage is read-only".into(),
+            );
+        }
+        if !self
+            .conversations
+            .get(&thread)
+            .is_some_and(|session| session.generation == token)
+        {
+            return Err("Tool capability no longer belongs to this Conversation runtime".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn network_tool(
         &mut self,
         thread: ThreadId,
@@ -1122,20 +1246,8 @@ impl AppState {
         action: Action,
         reply: std::sync::mpsc::Sender<std::result::Result<Value, String>>,
     ) {
-        if self.shutting_down || self.storage_error.is_some() {
-            let _ = reply.send(Err(
-                "Network is unavailable while shutting down or storage is read-only".into(),
-            ));
-            return;
-        }
-        if !self
-            .conversations
-            .get(&thread)
-            .is_some_and(|session| session.generation == token)
-        {
-            let _ = reply.send(Err(
-                "Network capability no longer belongs to this Conversation runtime".into(),
-            ));
+        if let Err(error) = self.runtime_caller(thread, token) {
+            let _ = reply.send(Err(error));
             return;
         }
         let Some(requests) = &self.network.requests else {
@@ -1156,6 +1268,37 @@ impl AppState {
                 "Network request queue is unavailable: {error}"
             )));
         }
+    }
+}
+
+fn peer_message(message: NetworkMessage) -> harness::PeerMessage {
+    harness::PeerMessage {
+        id: message.id,
+        sender: message.sender,
+        sender_name: message.sender_name,
+        space: message.space,
+        body: message.body,
+        reply_to: message.reply_to,
+        expect_reply: message.expect_reply,
+        origin: harness::ContextOrigin::Peer,
+        report: message.report.map(subagent_report),
+    }
+}
+
+fn subagent_report(report: subagents::Report) -> harness::SubagentReport {
+    harness::SubagentReport {
+        turn: report.turn,
+        outcome: match report.outcome {
+            subagents::ReportOutcome::Completed => harness::SubagentReportOutcome::Completed,
+            subagents::ReportOutcome::Stopped => harness::SubagentReportOutcome::Stopped,
+            subagents::ReportOutcome::Failed { reason } => {
+                harness::SubagentReportOutcome::Failed { reason }
+            }
+            subagents::ReportOutcome::Unknown { reason } => {
+                harness::SubagentReportOutcome::Unknown { reason }
+            }
+        },
+        truncated: report.truncated,
     }
 }
 
@@ -1191,6 +1334,86 @@ mod tests {
         runtime.pause();
         assert!(cancelled.is_closed());
         assert!(!runtime.enabled);
+    }
+
+    fn saved_message(report: Option<serde_json::Value>) -> super::NetworkMessage {
+        let mut saved = serde_json::json!({
+            "id": Uuid::from_u128(1),
+            "space": Uuid::from_u128(2),
+            "sender": Uuid::from_u128(3),
+            "sender_name": "Port to Codex",
+            "body": "Ported the parser.",
+            "broadcast": false,
+            "created_at": "2026-12-04T10:00:00Z",
+            "deliveries": [],
+            "reply_to": Uuid::from_u128(4),
+            "expect_reply": true,
+        });
+        if let Some(report) = report {
+            saved["report"] = report;
+        }
+        serde_json::from_value(saved).unwrap()
+    }
+
+    #[test]
+    fn a_network_message_saved_before_reports_dispatches_as_a_plain_peer_message() {
+        let message = saved_message(None);
+        assert_eq!(message.report, None);
+        let peer = super::peer_message(message);
+        assert_eq!(peer.id, Uuid::from_u128(1));
+        assert_eq!(peer.space, Uuid::from_u128(2));
+        assert_eq!(peer.sender, Uuid::from_u128(3));
+        assert_eq!(peer.sender_name, "Port to Codex");
+        assert_eq!(peer.body, "Ported the parser.");
+        assert_eq!(peer.reply_to, Some(Uuid::from_u128(4)));
+        assert!(peer.expect_reply);
+        assert_eq!(peer.origin, crate::harness::ContextOrigin::Peer);
+        assert_eq!(peer.report, None);
+        assert!(serde_json::to_value(&peer).unwrap().get("report").is_none());
+    }
+
+    #[test]
+    fn a_network_report_maps_to_the_peer_message_report_for_every_outcome() {
+        use crate::harness::{SubagentReport, SubagentReportOutcome};
+        let turn = Uuid::from_u128(5);
+        for (outcome, expected) in [
+            (
+                serde_json::json!({"status": "completed"}),
+                SubagentReportOutcome::Completed,
+            ),
+            (
+                serde_json::json!({"status": "stopped"}),
+                SubagentReportOutcome::Stopped,
+            ),
+            (
+                serde_json::json!({"status": "failed", "reason": "Exit 1"}),
+                SubagentReportOutcome::Failed {
+                    reason: "Exit 1".into(),
+                },
+            ),
+            (
+                serde_json::json!({"status": "unknown", "reason": "Runtime stopped"}),
+                SubagentReportOutcome::Unknown {
+                    reason: "Runtime stopped".into(),
+                },
+            ),
+        ] {
+            for truncated in [false, true] {
+                let message = saved_message(Some(serde_json::json!({
+                    "turn": turn,
+                    "outcome": outcome,
+                    "truncated": truncated,
+                })));
+                assert_eq!(
+                    super::peer_message(message).report,
+                    Some(SubagentReport {
+                        turn,
+                        outcome: expected.clone(),
+                        truncated,
+                    })
+                );
+            }
+        }
     }
 
     #[cfg(feature = "runtime-qa")]

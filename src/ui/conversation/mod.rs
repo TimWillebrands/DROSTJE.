@@ -19,14 +19,14 @@ mod todos;
 mod tool_runs;
 mod tools;
 mod transcript;
-mod usage;
+pub(in crate::ui) mod usage;
 mod welcome;
 
 pub(super) use blocks::block;
 pub(in crate::ui) use cootje::{RAIN_SETTING, Rain, RainKnob};
 pub(in crate::ui) use images::{IMAGE_PREVIEW_CONTEXT, ImagePreview, ImageZoom};
-pub use markdown::Markdown;
 pub(super) use markdown::file_references;
+pub use markdown::{Markdown, markdown_text};
 pub(super) use panel::render;
 pub(super) use pickers::{EffortPicker, ModelPicker, PermissionModePicker};
 pub(super) use transcript::{TranscriptView, estimate_unmeasured_rows};
@@ -56,3 +56,6 @@ fn mono(cx: &App) -> Div {
         .text_size(cx.theme().mono_font_size)
         .whitespace_normal()
 }
+
+#[cfg(all(test, feature = "runtime-qa"))]
+mod status_row_tests;

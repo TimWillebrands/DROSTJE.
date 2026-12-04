@@ -75,6 +75,7 @@ impl AppState {
                     endpoint: server.endpoint(),
                     thread: id,
                     network_token: generation,
+                    parent: thread.subagent.as_ref().map(|link| link.parent),
                 });
         let session_dir = self
             .data_dir
@@ -402,6 +403,7 @@ impl AppState {
             self.send_command(id, ConversationCommand::Interrupt);
             self.sync_network();
         }
+        self.stop_running_subagents(id);
     }
     pub fn select_model(&mut self, id: ThreadId, model: ModelKey) {
         if !self.is_conversation(id) {
@@ -570,6 +572,15 @@ impl AppState {
         }
         self.active_threads.insert(id);
         self.authorize_network_user_turn(id);
+        if let Some(link) = &mut thread.subagent {
+            link.turn = Some(SubagentTurn {
+                request_id,
+                started_at: platform::now(),
+                settled_at: None,
+                outcome: None,
+            });
+            self.subagents.turn_started(id, request_id);
+        }
         thread.execution_started = true;
         thread.submission = Some(
             json!({"request_id":request_id,"text":text,"attachments":images,"state":"pending"}),
@@ -965,6 +976,9 @@ impl AppState {
         let mut peer_settled = None;
         let mut pause_network = false;
         let mut save = None;
+        let mut subagent_settled = None;
+        let mut runtime_stopped = false;
+        let mut start_failed = None;
         let refresh_diff = matches!(
             &event,
             ConversationEvent::Ready { .. }
@@ -1009,6 +1023,7 @@ impl AppState {
             | ConversationEvent::StatusUpdated { .. }
             | ConversationEvent::WidgetUpdated { .. }
             | ConversationEvent::ContextUsageUpdated(_)
+            | ConversationEvent::UsageUpdated(_)
             | ConversationEvent::LimitsUpdated(_)
             | ConversationEvent::Notice { .. }
             | ConversationEvent::LinkOffered { .. }
@@ -1062,6 +1077,7 @@ impl AppState {
                                     Err(error) => session.error = Some(error.to_string()),
                                 }
                                 cx.emit(PresentationChange::Thread(id));
+                                this.dispatch_queued(id, cx);
                             }
                         });
                     })
@@ -1101,7 +1117,12 @@ impl AppState {
                     ConversationState::Disconnected | ConversationState::Failed
                 ) {
                     session.requests.clear();
-                    session.auto_dispatch = false;
+                    if std::mem::take(&mut session.auto_dispatch) {
+                        start_failed = Some(session.error.clone().unwrap_or_else(|| {
+                            format!("the runtime became {state:?} before its first prompt was sent")
+                        }));
+                    }
+                    runtime_stopped = true;
                 }
                 session.state = state;
             }
@@ -1217,20 +1238,27 @@ impl AppState {
                     session.auto_dispatch = false;
                 }
                 session.interrupt_for_queue = false;
-                if let Some(mut thread) = thread.take()
-                    && thread
+                let (recorded, reported) =
+                    subagents::turn_outcome(&outcome, session.error.as_deref());
+                subagent_settled = Some((request_id, reported));
+                if let Some(mut thread) = thread.take() {
+                    let submitted = thread
                         .submission
                         .as_ref()
                         .and_then(|v| v.get("request_id"))
                         .and_then(Value::as_str)
-                        .is_some_and(|id| id == request_id.to_string())
-                {
-                    if matches!(outcome, TurnOutcome::Completed | TurnOutcome::Interrupted) {
-                        thread.submission = None;
-                    } else if let Some(submission) = &mut thread.submission {
-                        submission["state"] = json!(format!("{outcome:?}").to_lowercase());
+                        .is_some_and(|id| id == request_id.to_string());
+                    if submitted {
+                        if matches!(outcome, TurnOutcome::Completed | TurnOutcome::Interrupted) {
+                            thread.submission = None;
+                        } else if let Some(submission) = &mut thread.submission {
+                            submission["state"] = json!(format!("{outcome:?}").to_lowercase());
+                        }
                     }
-                    save = Some(thread);
+                    let linked = subagents::record_settled_turn(&mut thread, request_id, recorded);
+                    if submitted || linked {
+                        save = Some(thread);
+                    }
                 }
             }
             ConversationEvent::ModelSelected(model) => {
@@ -1313,6 +1341,9 @@ impl AppState {
             ConversationEvent::ContextUsageUpdated(usage) => {
                 session.context_usage = Some(usage);
             }
+            ConversationEvent::UsageUpdated(spend) => {
+                session.spend = Some(spend);
+            }
             ConversationEvent::LimitsUpdated(limits) => {
                 session.limits = limits;
             }
@@ -1349,18 +1380,38 @@ impl AppState {
                     self.active_threads.remove(&id);
                     session.outcome = Some(TurnOutcome::Failed);
                 }
-                if let Some(mut thread) = thread.take()
-                    && let Some(submission) = &mut thread.submission
-                    && request_id.is_some_and(|id| {
-                        submission
-                            .get("request_id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|value| value == id.to_string())
-                    })
-                {
-                    submission["state"] = json!("failed");
-                    submission["error"] = json!(message);
-                    save = Some(thread);
+                if let Some(request_id) = request_id {
+                    subagent_settled = Some((
+                        request_id,
+                        crate::network::subagents::ReportOutcome::Failed {
+                            reason: message.clone(),
+                        },
+                    ));
+                }
+                if let Some(mut thread) = thread.take() {
+                    let mut changed = false;
+                    if let Some(submission) = &mut thread.submission
+                        && request_id.is_some_and(|id| {
+                            submission
+                                .get("request_id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|value| value == id.to_string())
+                        })
+                    {
+                        submission["state"] = json!("failed");
+                        submission["error"] = json!(message);
+                        changed = true;
+                    }
+                    if let Some(request_id) = request_id {
+                        changed |= subagents::record_settled_turn(
+                            &mut thread,
+                            request_id,
+                            SubagentOutcome::Failed,
+                        );
+                    }
+                    if changed {
+                        save = Some(thread);
+                    }
                 }
             }
         }
@@ -1376,14 +1427,24 @@ impl AppState {
         {
             self.network_delivery_event(id, attempt, outcome);
         }
-        if let Some(request_id) = peer_turn
-            && !self.artifact_turn_started(id, request_id)
-        {
-            self.network_peer_turn_started(id, request_id);
+        if let Some(request_id) = peer_turn {
+            if !self.artifact_turn_started(id, request_id) {
+                self.network_peer_turn_started(id, request_id);
+            }
+            self.subagent_turn_started(id, request_id);
         }
         if let Some((request_id, outcome)) = peer_settled {
             self.artifact_turn_settled(id, request_id);
             self.network_peer_turn_settled(id, request_id, &outcome);
+        }
+        if let Some((request_id, outcome)) = subagent_settled {
+            self.report_subagent_turn(id, request_id, outcome);
+        }
+        if let Some(error) = start_failed {
+            self.subagent_start_failed(id, &error);
+        }
+        if runtime_stopped {
+            self.subagent_runtime_stopped(id);
         }
         self.artifact_runtime_changed(id);
         if network_changed {
@@ -1568,6 +1629,7 @@ mod tests {
             execution_started: false,
             pull_request: None,
             issues: Vec::new(),
+            subagent: None,
             draft: String::new(),
             attachments: Vec::new(),
             submission: None,

@@ -356,9 +356,38 @@ impl Workspace {
                 }
                 None
             }
-            Command::ShowNetworkMembers
-            | Command::ShowNetworkMessages
-            | Command::ShowThreadAgents => {
+            Command::OpenSubagent => {
+                if let Some(child) = self.selected_subagent_row(cx) {
+                    self.open_thread_from_agents(child, window, cx);
+                }
+                None
+            }
+            Command::StopSubagent => {
+                if let Some(child) = self.subagent_to_stop(cx) {
+                    self.state.update(cx, |state, cx| {
+                        state.stop_subagent(child);
+                        cx.emit(PresentationChange::Thread(child));
+                        cx.notify();
+                    });
+                }
+                None
+            }
+            Command::OpenParent => {
+                let child = self
+                    .state
+                    .read(cx)
+                    .conversation_thread()
+                    .map(|thread| thread.id);
+                if let Some(child) = child {
+                    self.state.update(cx, |state, cx| {
+                        state.open_parent(child);
+                        cx.emit(PresentationChange::Selection);
+                    });
+                    self.focus_region(Region::Thread, window, cx);
+                }
+                None
+            }
+            Command::ShowNetworkMembers | Command::ShowNetworkMessages | Command::ShowSubagents => {
                 let id = self
                     .state
                     .read(cx)
@@ -370,7 +399,7 @@ impl Workspace {
                         let view = match command {
                             Command::ShowNetworkMembers => crate::ui::network::View::Members,
                             Command::ShowNetworkMessages => crate::ui::network::View::Messages,
-                            _ => crate::ui::network::View::Thread,
+                            _ => crate::ui::network::View::Subagents,
                         };
                         network.update(cx, |network, cx| network.show_view(view, window, cx));
                     }
