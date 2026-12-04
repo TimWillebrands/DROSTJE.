@@ -551,3 +551,56 @@ fn the_agents_tab_opens_on_the_first_spawn_of_each_turn(cx: &mut TestAppContext)
         "the next turn's first spawn shows the Subagents again"
     );
 }
+
+#[gpui_kit::test]
+fn a_child_thread_change_refreshes_the_subagents_without_a_state_notify(cx: &mut TestAppContext) {
+    let f = open(cx);
+    show_subagents(cx, &f);
+    let child = spawn(cx, &f, "Map the release scripts", Child::Running);
+    let network = network(cx, &f);
+    let section = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            network
+                .read(cx)
+                .subagents
+                .read(cx)
+                .delegate()
+                .list
+                .position(child)
+                .map(|(section, _)| section)
+        })
+    };
+    assert_eq!(section(cx), Some(Section::Running));
+    f.state.update(cx, |state, _| {
+        state.active_threads.remove(&child);
+        let mut thread = state
+            .snapshot
+            .threads
+            .iter()
+            .find(|thread| thread.id == child)
+            .unwrap()
+            .clone();
+        let turn = thread
+            .subagent
+            .as_mut()
+            .and_then(|link| link.turn.as_mut())
+            .unwrap();
+        turn.settled_at = Some(crate::platform::now());
+        turn.outcome = Some(SubagentOutcome::Completed);
+        state.save_thread(thread);
+    });
+    frames(cx, &f);
+    assert_eq!(
+        section(cx),
+        Some(Section::Running),
+        "nothing else refreshes the panel in this test"
+    );
+    f.state
+        .update(cx, |_, cx| cx.emit(PresentationChange::Thread(child)));
+    frames(cx, &f);
+    assert_eq!(
+        section(cx),
+        Some(Section::Earlier),
+        "the child's Thread change alone moves its row to Earlier"
+    );
+}
