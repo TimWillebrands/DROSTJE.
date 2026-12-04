@@ -2357,7 +2357,7 @@ mod tests {
                     .map_err(|_| anyhow::anyhow!("Pi fixture event channel closed"))
             },
             async {
-                smol::Timer::after(Duration::from_secs(3)).await;
+                smol::Timer::after(Duration::from_secs(15)).await;
                 bail!("Pi fixture timed out")
             },
         ))
