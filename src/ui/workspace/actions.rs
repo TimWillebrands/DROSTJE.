@@ -91,6 +91,9 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &NewConversation, w, cx| {
             this.execute(Command::NewConversation, w, cx)
         }))
+        .on_action(
+            cx.listener(|this, _: &OpenIssues, w, cx| this.execute(Command::OpenIssues, w, cx)),
+        )
         .on_action(cx.listener(|this, _: &NewOmpConversation, w, cx| {
             this.execute(Command::NewOmpConversation, w, cx)
         }))

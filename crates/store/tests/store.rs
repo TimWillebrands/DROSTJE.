@@ -1,8 +1,8 @@
 use anyhow::Result;
 use drostje_model::{
-    FactoryLaunch, FactorySourceKind, FactoryThreadConfig, ImageAttachment, ModelKey, Project,
-    ProjectDefaults, PullRequestLink, PullRequestState, QueuedMessage, RemoteLocation, Thread,
-    ThreadKind, Worktree,
+    FactoryLaunch, FactorySourceKind, FactoryThreadConfig, ImageAttachment, IssueLink, ModelKey,
+    Project, ProjectDefaults, PullRequestLink, PullRequestState, QueuedMessage, RemoteLocation,
+    Thread, ThreadKind, Worktree,
 };
 use drostje_store::{Store, StoreError};
 use rusqlite::Connection;
@@ -58,6 +58,7 @@ fn conversation(project: &Project) -> Thread {
         remote: None,
         execution_started: false,
         pull_request: None,
+        issues: Vec::new(),
         draft: "Unsent draft\n日本語 é".into(),
         attachments: Vec::new(),
         submission: None,
@@ -132,6 +133,54 @@ fn reopen(path: &Path) -> Store {
             Err(error) => panic!("Cannot reopen workspace: {error:#}"),
         }
     }
+}
+
+#[test]
+fn upgrading_v8_keeps_the_draft_and_round_trips_issue_links_in_distinct_scopes() {
+    smol::block_on(async {
+        let directory = TempDirectory::new();
+        let path = &directory.0;
+        let store = Store::open(path.clone()).unwrap();
+        let mut project = project(path.join("working-tree"));
+        project.defaults.issue_scope = Some("https://github.com/acme/issues".into());
+        let thread = conversation(&project);
+        store.save_project(project.clone()).await.unwrap();
+        store.save_thread(thread.clone()).await.unwrap();
+        drop(store);
+        wait_for_release(path);
+        let connection = Connection::open(path.join("drostje.sqlite3")).unwrap();
+        connection
+            .execute_batch("ALTER TABLE threads DROP COLUMN issues_json; PRAGMA user_version = 8;")
+            .unwrap();
+        drop(connection);
+
+        let store = reopen(path);
+        let snapshot = store.snapshot().await.unwrap();
+        assert_eq!(
+            snapshot.projects[0].defaults.issue_scope,
+            project.defaults.issue_scope
+        );
+        let mut restored = snapshot.threads[0].clone();
+        assert!(restored.issues.is_empty());
+        assert_eq!(restored.draft, thread.draft);
+        restored.issues = vec![
+            IssueLink {
+                scope: "https://github.com/acme/issues".into(),
+                number: 42,
+                title: "Issue".into(),
+            },
+            IssueLink {
+                scope: "https://dev.azure.com/acme/boards".into(),
+                number: 42,
+                title: "Work item".into(),
+            },
+        ];
+        store.save_thread(restored.clone()).await.unwrap();
+        drop(store);
+        let snapshot = reopen(path).snapshot().await.unwrap();
+        assert_eq!(snapshot.threads[0].issues, restored.issues);
+        assert_eq!(snapshot.threads[0].draft, thread.draft);
+    });
 }
 
 fn wait_for_release(directory: &Path) {
@@ -334,7 +383,8 @@ fn legacy_sessions_keep_their_local_execution_location_after_upgrade() {
         let database = Connection::open(directory.0.join("drostje.sqlite3")).unwrap();
         database
             .execute_batch(
-                "ALTER TABLE threads DROP COLUMN remote_json;
+                "ALTER TABLE threads DROP COLUMN issues_json;
+              ALTER TABLE threads DROP COLUMN remote_json;
              ALTER TABLE threads DROP COLUMN execution_started;",
             )
             .unwrap();
@@ -698,7 +748,8 @@ fn version_6_database_upgrades_in_place_and_persists_pull_request_links() {
         let connection = Connection::open(&path).unwrap();
         connection
             .execute_batch(
-                "ALTER TABLE threads DROP COLUMN pull_request_json;
+                "ALTER TABLE threads DROP COLUMN issues_json;
+                  ALTER TABLE threads DROP COLUMN pull_request_json;
                  ALTER TABLE threads DROP COLUMN remote_json;
                  ALTER TABLE threads DROP COLUMN execution_started;",
             )

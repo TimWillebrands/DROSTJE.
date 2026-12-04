@@ -3,6 +3,14 @@ use super::*;
 
 impl Workspace {
     pub(in crate::ui) fn navigation_blocked(&self, window: &mut Window, cx: &mut App) -> bool {
+        window.has_active_dialog(cx) || self.navigation_blocked_except_dialog(window, cx)
+    }
+
+    pub(super) fn navigation_blocked_except_dialog(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         self.quit_requested
             || self.preparing_space_change
             || self.terminal_confirmation
@@ -15,7 +23,6 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|form| !form.inline_answer)
             || self.image_preview.is_some()
-            || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
             || self
                 .editor

@@ -21,8 +21,8 @@ use std::{
 };
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 8;
-const UPGRADABLE_VERSIONS: [i64; 6] = [2, 3, 4, 5, 6, 7];
+const SCHEMA_VERSION: i64 = 9;
+const UPGRADABLE_VERSIONS: [i64; 7] = [2, 3, 4, 5, 6, 7, 8];
 macro_rules! worktrees_table {
     () => {
         "CREATE TABLE worktrees(
@@ -52,7 +52,8 @@ CREATE TABLE threads(
     kind TEXT NOT NULL DEFAULT 'conversation', factory_config_json TEXT, effort TEXT,
     permission_mode TEXT, queued_json TEXT NOT NULL DEFAULT '[]',
     worktree_id TEXT REFERENCES worktrees(id), pull_request_json TEXT,
-    remote_json TEXT, execution_started INTEGER NOT NULL DEFAULT 0
+    remote_json TEXT, execution_started INTEGER NOT NULL DEFAULT 0,
+    issues_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE factory_launches(
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
@@ -296,6 +297,11 @@ fn open_database(path: &Path) -> Result<(Connection, Option<WorkspaceSnapshot>)>
                      UPDATE threads SET execution_started = 1 WHERE session_ref IS NOT NULL OR submission_json IS NOT NULL;",
                 )?;
             }
+            if version < 9 {
+                transaction.execute_batch(
+                    "ALTER TABLE threads ADD COLUMN issues_json TEXT NOT NULL DEFAULT '[]'",
+                )?;
+            }
             validate_schema(&transaction, SCHEMA_VERSION)?;
             decoded = Some(read_snapshot(&transaction)?);
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -408,6 +414,7 @@ fn validate_schema(connection: &Connection, version: i64) -> Result<()> {
                 ("pull_request_json", "TEXT", false, None, false),
                 ("remote_json", "TEXT", false, None, false),
                 ("execution_started", "INTEGER", true, Some("0"), false),
+                ("issues_json", "TEXT", true, Some("'[]'"), false),
             ],
         ),
         (
@@ -462,12 +469,13 @@ fn validate_schema(connection: &Connection, version: i64) -> Result<()> {
     }
     for (table, expected) in tables {
         let missing = match (*table, version) {
-            ("threads", 2) => 7,
-            ("threads", 3) => 6,
-            ("threads", 4) => 5,
-            ("threads", 5) => 4,
-            ("threads", 6) => 3,
-            ("threads", 7) => 2,
+            ("threads", 2) => 8,
+            ("threads", 3) => 7,
+            ("threads", 4) => 6,
+            ("threads", 5) => 5,
+            ("threads", 6) => 4,
+            ("threads", 7) => 3,
+            ("threads", 8) => 1,
             _ => 0,
         };
         let expected: &[_] = &expected[..expected.len() - missing];
@@ -939,10 +947,11 @@ fn save_thread(connection: &mut Connection, thread: Thread) -> Result<()> {
     let queued = encode(&thread.queued)?;
     let pull_request = thread.pull_request.as_ref().map(encode).transpose()?;
     let remote = thread.remote.as_ref().map(encode).transpose()?;
+    let issues = encode(&thread.issues)?;
     transaction.prepare_cached("INSERT INTO threads(id, project_id, title, harness, session_ref, model_json, draft,
         attachments_json, submission_json, archived, created_at, updated_at, kind, factory_config_json, effort,
-        permission_mode, queued_json, worktree_id, pull_request_json, remote_json, execution_started)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+        permission_mode, queued_json, worktree_id, pull_request_json, remote_json, execution_started, issues_json)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
         ON CONFLICT(id) DO UPDATE SET title = excluded.title, harness = excluded.harness,
         session_ref = excluded.session_ref, model_json = excluded.model_json, draft = excluded.draft,
         attachments_json = excluded.attachments_json, submission_json = excluded.submission_json,
@@ -950,11 +959,11 @@ fn save_thread(connection: &mut Connection, thread: Thread) -> Result<()> {
         factory_config_json = excluded.factory_config_json, effort = excluded.effort,
         permission_mode = excluded.permission_mode, queued_json = excluded.queued_json,
         pull_request_json = excluded.pull_request_json, remote_json = excluded.remote_json,
-        execution_started = excluded.execution_started")?.execute(
+         execution_started = excluded.execution_started, issues_json = excluded.issues_json")?.execute(
         params![id, thread.project_id.to_string(), thread.title, thread.harness, thread.session_ref,
             model, thread.draft, attachments, submission, thread.archived, thread.created_at,
             thread.updated_at, kind_text(&thread.kind), factory, thread.effort, thread.permission_mode,
-            queued, thread.worktree_id.map(|id| id.to_string()), pull_request, remote, thread.execution_started])?;
+             queued, thread.worktree_id.map(|id| id.to_string()), pull_request, remote, thread.execution_started, issues])?;
     transaction.commit().context("Persist thread and draft")
 }
 
@@ -1238,7 +1247,7 @@ fn read_snapshot(connection: &Connection) -> Result<WorkspaceSnapshot> {
     let projects = read_projects(connection)?;
     let threads = connection.prepare("SELECT id, project_id, title, harness, session_ref, model_json, draft,
         attachments_json, submission_json, archived, created_at, updated_at, kind, factory_config_json, effort,
-        permission_mode, queued_json, worktree_id, pull_request_json, remote_json, execution_started FROM threads ORDER BY created_at, id")?
+        permission_mode, queued_json, worktree_id, pull_request_json, remote_json, execution_started, issues_json FROM threads ORDER BY created_at, id")?
         .query_map([], |row| Ok(Thread {
             id: uuid(row, 0)?, project_id: uuid(row, 1)?, title: row.get(2)?, harness: row.get(3)?,
             session_ref: row.get(4)?, model: decode_optional(row, 5)?, draft: row.get(6)?,
@@ -1247,7 +1256,7 @@ fn read_snapshot(connection: &Connection) -> Result<WorkspaceSnapshot> {
             kind: thread_kind(row, 12)?, factory: decode_optional(row, 13)?, effort: row.get(14)?,
             permission_mode: row.get(15)?, queued: decode(row, 16)?, worktree_id: uuid_optional(row, 17)?,
             pull_request: decode_optional(row, 18)?,
-            remote: decode_optional(row, 19)?, execution_started: row.get(20)?,
+             remote: decode_optional(row, 19)?, execution_started: row.get(20)?, issues: decode(row, 21)?,
         }))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let worktrees = read_worktrees(connection)?;
     let launches = connection

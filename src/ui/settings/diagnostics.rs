@@ -30,6 +30,8 @@ pub(super) fn diagnostics_group(
         ("llama", "llama.cpp"),
         ("factory", "Factory"),
         ("azdo", "Azure DevOps (azdo)"),
+        ("az", "Azure CLI (Boards)"),
+        ("gh", "GitHub CLI (Issues)"),
     ] {
         let status = state
             .diagnostics

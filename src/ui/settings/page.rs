@@ -85,6 +85,8 @@ pub(super) fn settings_controls(
             "llama.cpp executable (blank: discover automatically)",
         ),
         ("factory", "Factory executable (blank: discover on PATH)"),
+        ("az", "Azure CLI executable (blank: discover on PATH)"),
+        ("gh", "GitHub CLI executable (blank: discover on PATH)"),
         (
             "azdo",
             "azdo executable for Azure DevOps (blank: discover on PATH)",
@@ -484,6 +486,8 @@ impl SurfaceContent {
                 "llama": self.value("llama", cx),
                 "factory": self.value("factory", cx),
                 "azdo": self.value("azdo", cx),
+                "az": self.value("az", cx),
+                "gh": self.value("gh", cx),
             }),
         );
         state.set_setting("factory_data_root", json!(root));
@@ -587,7 +591,7 @@ impl SurfaceContent {
         let tools = fields(
             "Tools",
             &[
-                "nvim", "omp", "pi", "claude", "codex", "opencode", "llama", "factory", "azdo",
+                "nvim", "omp", "pi", "claude", "codex", "opencode", "llama", "factory", "azdo", "az", "gh",
             ],
         )
         .description(

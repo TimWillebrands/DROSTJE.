@@ -538,67 +538,99 @@ impl Panel for WorkspacePanel {
                     .iter()
                     .any(|thread| thread.id == id && thread.archived);
                 let details = self.workspace.clone();
-                menu.item(
-                    PopupMenuItem::new(Command::RenameThread.label())
-                        .action(Command::RenameThread.action())
-                        .disabled(state.rename_thread_reason_for(id).is_some())
-                        .on_click(targeted(|workspace, id, window, cx| {
-                            workspace.start_rename(
-                                RenameTarget::Thread(id),
-                                RenameSurface::Tab,
-                                window,
-                                cx,
+                let menu = menu
+                    .item(
+                        PopupMenuItem::new(Command::RenameThread.label())
+                            .action(Command::RenameThread.action())
+                            .disabled(state.rename_thread_reason_for(id).is_some())
+                            .on_click(targeted(|workspace, id, window, cx| {
+                                workspace.start_rename(
+                                    RenameTarget::Thread(id),
+                                    RenameSurface::Tab,
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .map(|menu| {
+                        if archived {
+                            menu.item(
+                                PopupMenuItem::new(Command::UnarchiveThread.label())
+                                    .action(Command::UnarchiveThread.action())
+                                    .disabled(state.unarchive_thread_reason_for(id).is_some())
+                                    .on_click(targeted(|workspace, id, _, cx| {
+                                        workspace.unarchive_thread(id, cx)
+                                    })),
                             )
-                        })),
-                )
-                .map(|menu| {
-                    if archived {
-                        menu.item(
-                            PopupMenuItem::new(Command::UnarchiveThread.label())
-                                .action(Command::UnarchiveThread.action())
-                                .disabled(state.unarchive_thread_reason_for(id).is_some())
-                                .on_click(targeted(|workspace, id, _, cx| {
-                                    workspace.unarchive_thread(id, cx)
-                                })),
-                        )
-                    } else {
-                        menu.item(
-                            PopupMenuItem::new(Command::ArchiveThread.label())
-                                .action(Command::ArchiveThread.action())
-                                .disabled(state.archive_thread_reason_for(id).is_some())
-                                .on_click(targeted(|workspace, id, window, cx| {
-                                    workspace.archive_thread(id, window, cx)
-                                })),
-                        )
-                    }
+                        } else {
+                            menu.item(
+                                PopupMenuItem::new(Command::ArchiveThread.label())
+                                    .action(Command::ArchiveThread.action())
+                                    .disabled(state.archive_thread_reason_for(id).is_some())
+                                    .on_click(targeted(|workspace, id, window, cx| {
+                                        workspace.archive_thread(id, window, cx)
+                                    })),
+                            )
+                        }
+                    })
+                    .item(
+                        PopupMenuItem::new(Command::CloseThread.label())
+                            .action(Command::CloseThread.action())
+                            .on_click(targeted(|workspace, id, window, cx| {
+                                workspace.close_thread_tab(id, window, cx)
+                            })),
+                    )
+                    .item(
+                        PopupMenuItem::new("Thread details").on_click(move |_, window, cx| {
+                            let _ = details.update(cx, |workspace, cx| {
+                                if !workspace.state.read(cx).thread_in_active_space(id) {
+                                    return;
+                                }
+                                workspace.toggle_thread_details(id, window, cx)
+                            });
+                        }),
+                    )
+                    .separator()
+                    .menu(Command::SwitchBranch.label(), Box::new(SwitchBranch))
+                    .menu(Command::CommitChanges.label(), Box::new(CommitChanges))
+                    .separator()
+                    .menu("New conversation", Box::new(NewConversation))
+                    .menu(
+                        Command::NewConversationInWorktree.label(),
+                        Box::new(NewConversationInWorktree),
+                    )
+                    .menu("New Factory thread", Box::new(NewFactoryThread));
+                let links = state
+                    .snapshot
+                    .threads
+                    .iter()
+                    .find(|thread| thread.id == id)
+                    .map(|thread| thread.issues.as_slice())
+                    .unwrap_or_default();
+                if links.is_empty() {
+                    return menu;
+                }
+                links.iter().fold(menu.separator(), |menu, link| {
+                    let owner = self.workspace.clone();
+                    let link = link.clone();
+                    menu.item(
+                        PopupMenuItem::new(format!("Issue #{} · {}", link.number, link.title))
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |workspace, cx| {
+                                    if workspace.navigation_blocked(window, cx)
+                                        || !workspace.state.read(cx).thread_in_active_space(id)
+                                    {
+                                        return;
+                                    }
+                                    workspace.state.update(cx, |app, cx| {
+                                        app.select_thread(id);
+                                        cx.notify();
+                                    });
+                                    workspace.open_issues(Some(link.clone()), window, cx);
+                                });
+                            }),
+                    )
                 })
-                .item(
-                    PopupMenuItem::new(Command::CloseThread.label())
-                        .action(Command::CloseThread.action())
-                        .on_click(targeted(|workspace, id, window, cx| {
-                            workspace.close_thread_tab(id, window, cx)
-                        })),
-                )
-                .item(
-                    PopupMenuItem::new("Thread details").on_click(move |_, window, cx| {
-                        let _ = details.update(cx, |workspace, cx| {
-                            if !workspace.state.read(cx).thread_in_active_space(id) {
-                                return;
-                            }
-                            workspace.toggle_thread_details(id, window, cx)
-                        });
-                    }),
-                )
-                .separator()
-                .menu(Command::SwitchBranch.label(), Box::new(SwitchBranch))
-                .menu(Command::CommitChanges.label(), Box::new(CommitChanges))
-                .separator()
-                .menu("New conversation", Box::new(NewConversation))
-                .menu(
-                    Command::NewConversationInWorktree.label(),
-                    Box::new(NewConversationInWorktree),
-                )
-                .menu("New Factory thread", Box::new(NewFactoryThread))
             }
             PanelKind::Browser(_) => menu
                 .menu(Command::NewBrowser.label(), Box::new(NewBrowser))

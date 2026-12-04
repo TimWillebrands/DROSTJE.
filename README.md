@@ -114,7 +114,13 @@ Een agent kan ook een interactieve pagina in het gesprek tonen, bijvoorbeeld om 
 
 Browserpagina’s hebben JavaScript en netwerktoegang met de rechten van de app. Servo draait in hetzelfde proces; een browsercrash kan dus de hele app sluiten. WebGL, downloads en extensies worden niet ondersteund.
 
-### Azure DevOps
+### GitHub Issues en Azure Boards
+
+Open **Issues** via het Project-menu of commandopalet om issues te beheren en aan Threads te koppelen. In Azure Boards filter je op **Current sprint** of kies je **Current sprint first** om ook de rest te zien. Stel zo nodig een andere tracker of een ander team in via **Change tracker…**.
+
+Aanmelden: `gh auth login` voor GitHub, `az login --allow-no-subscriptions` voor Azure Boards.
+
+### Azure DevOps-pull requests
 
 Voor een project met Azure DevOps als origin kan DROSTJE. de pull request bij een worktree-Conversation vinden. De zijbalk krijgt dan een tab **Review**. Hiervoor heb je de `azdo` CLI en een actieve Azure-login nodig.
 

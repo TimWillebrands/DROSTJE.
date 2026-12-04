@@ -331,6 +331,11 @@ fn row_menu(
                 Command::NewTerminal,
                 state,
             ))
+            .item(command_item(
+                Command::OpenIssues.label(),
+                Command::OpenIssues,
+                state,
+            ))
             .separator()
             .item(
                 PopupMenuItem::new(Command::RenameProject.label())
@@ -1618,6 +1623,7 @@ mod tests {
             permission_mode: None,
             worktree_id: None,
             pull_request: None,
+            issues: Vec::new(),
             draft: String::new(),
             attachments: Vec::new(),
             submission: None,

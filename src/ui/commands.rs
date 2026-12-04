@@ -26,6 +26,7 @@ gpui_kit::actions!(
         PreviousSpace,
         MoveProjectToSpace,
         NewConversation,
+        OpenIssues,
         NewOmpConversation,
         NewPiConversation,
         NewClaudeCodeConversation,
@@ -206,6 +207,7 @@ pub enum Command {
     PreviousSpace,
     MoveProjectToSpace,
     NewConversation,
+    OpenIssues,
     NewOmpConversation,
     NewPiConversation,
     NewClaudeCodeConversation,
@@ -290,7 +292,7 @@ pub enum Command {
     InsertSlashCommand,
 }
 impl Command {
-    pub const ALL: [Self; 91] = [
+    pub const ALL: [Self; 92] = [
         Self::NewSpace,
         Self::RenameSpace,
         Self::DeleteSpace,
@@ -300,6 +302,7 @@ impl Command {
         Self::MoveProjectToSpace,
         Self::AddProject,
         Self::NewConversation,
+        Self::OpenIssues,
         Self::NewOmpConversation,
         Self::NewPiConversation,
         Self::NewClaudeCodeConversation,
@@ -395,6 +398,7 @@ impl Command {
             Self::PreviousSpace => "Previous space",
             Self::MoveProjectToSpace => "Move project to space…",
             Self::NewConversation => "New conversation",
+            Self::OpenIssues => "Issues",
             Self::NewOmpConversation => "New OMP conversation",
             Self::NewPiConversation => "New Pi conversation",
             Self::NewClaudeCodeConversation => "New Claude Code conversation",
@@ -491,6 +495,7 @@ impl Command {
             Self::PreviousSpace => Box::new(PreviousSpace),
             Self::MoveProjectToSpace => Box::new(MoveProjectToSpace),
             Self::NewConversation => Box::new(NewConversation),
+            Self::OpenIssues => Box::new(OpenIssues),
             Self::NewOmpConversation => Box::new(NewOmpConversation),
             Self::NewPiConversation => Box::new(NewPiConversation),
             Self::NewClaudeCodeConversation => Box::new(NewClaudeCodeConversation),
@@ -600,6 +605,7 @@ impl Command {
             Self::MoveProjectToSpace if state.selected_project.is_none() => {
                 Some("Select a project first.".into())
             }
+            Self::OpenIssues if state.project().is_none() => Some("Select a Project first.".into()),
             Self::MoveProjectToSpace if state.spaces.len() < 2 => {
                 Some("Create another space to move this project into.".into())
             }
@@ -1002,6 +1008,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("j"), ToggleOutput, workspace),
         KeyBinding::new(secondary!("n"), NewConversation, workspace),
         KeyBinding::new(secondary!("alt-n"), NewConversationInWorktree, workspace),
+        KeyBinding::new(secondary!("alt-i"), OpenIssues, workspace),
         KeyBinding::new(secondary!("shift-n"), NewFactoryThread, workspace),
         KeyBinding::new(secondary!("alt-t"), NewTerminal, workspace),
         KeyBinding::new(secondary!("alt-o"), OpenConversationFile, workspace),
@@ -1042,6 +1049,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("alt-up"), FocusUp, pane_navigation),
         KeyBinding::new(secondary!("alt-right"), FocusRight, pane_navigation),
         KeyBinding::new("j", SelectNext, list),
+        KeyBinding::new("enter", Confirm, Some("IssueList")),
         KeyBinding::new("down", SelectNext, list),
         KeyBinding::new("k", SelectPrevious, list),
         KeyBinding::new("up", SelectPrevious, list),
