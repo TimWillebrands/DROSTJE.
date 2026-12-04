@@ -30,6 +30,11 @@ mod issues;
 mod setup;
 mod shutdown;
 mod spaces;
+mod subagents;
+pub use subagents::{
+    NOT_A_SUBAGENT, PARENT_ARCHIVED, RowStatus, STOP_RUNNING_SUBAGENTS_FIRST, SUBAGENT_NOT_RUNNING,
+    SubagentRow,
+};
 mod threads;
 mod tracker;
 pub(crate) use issues::IssueContext;
@@ -134,6 +139,7 @@ pub struct AppState {
     branch_lists: HashMap<ProjectId, BranchList>,
     renaming_worktrees: HashSet<WorktreeId>,
     inspecting_worktrees: HashSet<WorktreeId>,
+    subagents: subagents::Subagents,
     writes: async_channel::Sender<Write>,
 }
 
@@ -361,6 +367,7 @@ impl AppState {
             branch_lists: HashMap::new(),
             renaming_worktrees: HashSet::new(),
             inspecting_worktrees: HashSet::new(),
+            subagents: subagents::Subagents::default(),
             active_threads: HashSet::new(),
             unseen_turns: activity::UnseenTurns::default(),
             owned_launches: HashSet::new(),

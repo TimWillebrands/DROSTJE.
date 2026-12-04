@@ -268,6 +268,7 @@ impl Actor {
                         && expected.sender_name == actual.sender_name
                         && expected.space == actual.space
                         && expected.body == actual.body
+                        && expected.report == actual.report
                 })
         {
             return;
