@@ -1,5 +1,13 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpendStatus {
+    NoneYet,
+    Complete(TokenSpend),
+    Partial(TokenSpend),
+    Unavailable,
+}
+
 pub struct ConversationSession {
     pub generation: Uuid,
     pub state: ConversationState,
@@ -18,6 +26,7 @@ pub struct ConversationSession {
     pub statuses: BTreeMap<String, String>,
     pub widgets: BTreeMap<String, Vec<String>>,
     pub context_usage: Option<ContextUsage>,
+    pub spend: Option<ConversationSpend>,
     pub limits: Vec<UsageLimit>,
     pub links: Vec<(String, Option<String>)>,
     pub diagnostics: VecDeque<(String, Value)>,
@@ -56,6 +65,7 @@ impl ConversationSession {
             statuses: BTreeMap::new(),
             widgets: BTreeMap::new(),
             context_usage: None,
+            spend: None,
             limits: Vec::new(),
             links: Vec::new(),
             diagnostics: VecDeque::new(),
@@ -180,6 +190,22 @@ impl ConversationSession {
             .iter()
             .find(|block| matches!(block, ContentBlock::ToolCall { id, .. } if id == call_id))
     }
+    pub fn spend_status(&self, harness: &str) -> SpendStatus {
+        if !harness::reports_token_spend(harness) {
+            return SpendStatus::Unavailable;
+        }
+        match self.spend {
+            None => SpendStatus::NoneYet,
+            Some(ConversationSpend {
+                tokens,
+                coverage: SpendCoverage::Complete,
+            }) => SpendStatus::Complete(tokens),
+            Some(ConversationSpend {
+                tokens,
+                coverage: SpendCoverage::Partial,
+            }) => SpendStatus::Partial(tokens),
+        }
+    }
     pub fn notices(&self) -> impl Iterator<Item = &Arc<Message>> {
         self.notice_indices
             .iter()
@@ -189,7 +215,10 @@ impl ConversationSession {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContentBlock, ConversationSession, Message, Value};
+    use super::{
+        ContentBlock, ConversationSession, ConversationSpend, Message, SpendCoverage, SpendStatus,
+        TokenSpend, Value,
+    };
 
     fn message(id: &str, role: &str, content: Vec<ContentBlock>) -> Message {
         Message {
@@ -274,6 +303,46 @@ mod tests {
         assert!(session.messages.is_empty());
         assert!(session.tool_call_order().is_empty());
         assert_eq!(session.notices().count(), 0);
+    }
+
+    #[test]
+    fn spend_status_follows_the_latest_report_and_names_harnesses_that_never_report() {
+        let mut session = ConversationSession::new(None);
+        assert_eq!(session.spend_status("claude-code"), SpendStatus::NoneYet);
+        assert_eq!(session.spend_status("opencode"), SpendStatus::Unavailable);
+        let tokens = |input| TokenSpend {
+            input,
+            output: 10,
+            ..Default::default()
+        };
+        session.spend = Some(ConversationSpend {
+            tokens: tokens(100),
+            coverage: SpendCoverage::Complete,
+        });
+        assert_eq!(
+            session.spend_status("codex"),
+            SpendStatus::Complete(tokens(100))
+        );
+        session.spend = Some(ConversationSpend {
+            tokens: tokens(250),
+            coverage: SpendCoverage::Partial,
+        });
+        assert_eq!(
+            session.spend_status("omp"),
+            SpendStatus::Partial(tokens(250)),
+            "a cumulative report replaces the last one"
+        );
+        session.reset_history();
+        assert_eq!(
+            session.spend_status("omp"),
+            SpendStatus::Partial(tokens(250)),
+            "reloading the transcript does not forget or recount spend"
+        );
+        assert_eq!(
+            ConversationSession::new(None).spend_status("omp"),
+            SpendStatus::NoneYet,
+            "a reopened runtime starts over and waits for its harness"
+        );
     }
 
     #[test]

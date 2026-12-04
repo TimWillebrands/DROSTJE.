@@ -1009,6 +1009,7 @@ impl AppState {
             | ConversationEvent::StatusUpdated { .. }
             | ConversationEvent::WidgetUpdated { .. }
             | ConversationEvent::ContextUsageUpdated(_)
+            | ConversationEvent::UsageUpdated(_)
             | ConversationEvent::LimitsUpdated(_)
             | ConversationEvent::Notice { .. }
             | ConversationEvent::LinkOffered { .. }
@@ -1312,6 +1313,9 @@ impl AppState {
             }
             ConversationEvent::ContextUsageUpdated(usage) => {
                 session.context_usage = Some(usage);
+            }
+            ConversationEvent::UsageUpdated(spend) => {
+                session.spend = Some(spend);
             }
             ConversationEvent::LimitsUpdated(limits) => {
                 session.limits = limits;

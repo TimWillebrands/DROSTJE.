@@ -5,7 +5,7 @@ use super::{
     requests::request_card,
     sticky_dock::{dock_contents, sticky_dock},
     transcript::TranscriptView,
-    usage::usage_meters,
+    usage::{spend_meter, usage_meters},
     {content_column, inset, mono},
 };
 use crate::ui::{
@@ -592,6 +592,11 @@ fn render_content(
             .child(statuses.join(" · ")),
     );
     if let Some(session) = state.conversations.get(&id) {
+        trailing = trailing.child(spend_meter(
+            session.spend_status(&thread.harness),
+            crate::harness::display_name(&thread.harness),
+            cx,
+        ));
         trailing = trailing.children(usage_meters(
             session.context_usage,
             &session.limits,
