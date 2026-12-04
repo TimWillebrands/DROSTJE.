@@ -63,6 +63,7 @@ pub(super) struct MessageOptions {
     pub(super) reply_to: Option<Uuid>,
     pub(super) exchange: Option<Uuid>,
     pub(super) expect_reply: bool,
+    pub(super) report: Option<Report>,
 }
 
 impl MessageOptions {
@@ -72,6 +73,7 @@ impl MessageOptions {
             reply_to: None,
             exchange: None,
             expect_reply: false,
+            report: None,
         }
     }
 }
@@ -258,6 +260,7 @@ impl Actor {
                     reply_to: Some(original.id),
                     exchange: Some(original.exchange.unwrap_or(original.id)),
                     expect_reply: false,
+                    report: None,
                 };
                 self.send(caller, vec![recipient], body, false, options)
                     .await
