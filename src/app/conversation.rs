@@ -1075,7 +1075,7 @@ impl AppState {
                                     Err(error) => session.error = Some(error.to_string()),
                                 }
                                 cx.emit(PresentationChange::Thread(id));
-                                let _ = (id, &cx);
+                                this.dispatch_queued(id, cx);
                             }
                         });
                     })
