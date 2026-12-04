@@ -24,6 +24,7 @@ impl AppState {
             && thread.attachments.is_empty()
             && thread.submission.is_none()
             && thread.queued.is_empty()
+            && thread.issues.is_empty()
             && !self.active_threads.contains(&id);
         unused
             && match thread.kind {
@@ -373,6 +374,7 @@ impl AppState {
                     permission_mode: None,
                     worktree_id: None,
                     pull_request: None,
+                    issues: Vec::new(),
                     draft: String::new(),
                     attachments: Vec::new(),
                     submission: None,
@@ -418,6 +420,7 @@ impl AppState {
             remote: None,
             execution_started: false,
             pull_request: None,
+            issues: Vec::new(),
             draft: String::new(),
             attachments: Vec::new(),
             submission: None,

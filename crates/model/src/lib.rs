@@ -81,6 +81,8 @@ pub struct ProjectDefaults {
     pub factory_model: Option<String>,
     pub factory_thought_level: Option<String>,
     pub factory_target_branch: Option<String>,
+    pub issue_scope: Option<String>,
+    pub azure_sprint_team: Option<String>,
 }
 impl Default for ProjectDefaults {
     fn default() -> Self {
@@ -91,6 +93,8 @@ impl Default for ProjectDefaults {
             factory_model: None,
             factory_thought_level: None,
             factory_target_branch: None,
+            issue_scope: None,
+            azure_sprint_team: None,
         }
     }
 }
@@ -211,6 +215,13 @@ pub struct PullRequestLink {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueLink {
+    pub scope: String,
+    pub number: u64,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteLocation {
     pub host: String,
     pub project: String,
@@ -238,6 +249,8 @@ pub struct Thread {
     pub execution_started: bool,
     #[serde(default)]
     pub pull_request: Option<PullRequestLink>,
+    #[serde(default)]
+    pub issues: Vec<IssueLink>,
     pub draft: String,
     pub attachments: Vec<ImageAttachment>,
     pub submission: Option<Value>,

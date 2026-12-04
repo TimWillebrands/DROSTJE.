@@ -4,6 +4,7 @@ mod browser;
 mod dialogs;
 mod execute;
 mod focus;
+mod issues;
 mod layout;
 mod navigation;
 mod neovim;

@@ -26,11 +26,13 @@ pub use phones::{PHONE_SERVER_SETTING, PHONE_TOKEN_ENV_SETTING, PairedPhone, Pho
 mod project_diff;
 mod session;
 pub use session::ConversationSession;
+mod issues;
 mod setup;
 mod shutdown;
 mod spaces;
 mod threads;
 mod tracker;
+pub(crate) use issues::IssueContext;
 mod transcript;
 pub use transcript::{CallRef, harness_note_hidden, trailing_calls};
 mod worktrees;

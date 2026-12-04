@@ -155,6 +155,10 @@ impl Workspace {
             return;
         }
         let kind = match command {
+            Command::OpenIssues => {
+                self.open_issues(None, window, cx);
+                return;
+            }
             Command::WidenSidebar | Command::NarrowSidebar => {
                 if let Some(id) = self.state.read(cx).selected_thread {
                     let sizes = self.sidebar_sizes.borrow().get(&id).cloned();

@@ -20,3 +20,4 @@ Use these terms, spelled this way, in UI strings, the palette, menus, tooltips, 
 | **Phone** | An Android device paired with a QR code that follows Spaces, Threads and the opened Conversation and can send it prompts, over an ntfy server with end-to-end encryption. Questions from the agent are answered on the computer. |
 | **Region** | A keyboard focus area of the workspace: Projects or Thread. |
 | **Changes** | The sidebar tab showing a Thread's uncommitted working-tree diff. |
+| **Issues** | The Project-scoped view of GitHub issues or Azure DevOps work items. An issue link belongs to a Thread and identifies the original tracker scope and item number. |

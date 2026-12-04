@@ -34,6 +34,7 @@ mod conversation;
 mod editor;
 mod factory;
 mod focus;
+mod issues;
 mod network;
 mod persistence;
 mod review;

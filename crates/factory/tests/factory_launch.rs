@@ -139,6 +139,7 @@ esac
                 remote: None,
                 execution_started: false,
                 pull_request: None,
+                issues: Vec::new(),
                 draft: String::new(),
                 attachments: Vec::new(),
                 submission: None,

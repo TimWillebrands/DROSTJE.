@@ -1,4 +1,5 @@
 pub mod azdo;
+pub mod issues;
 
 use drostje_model::{PullRequestLink, PullRequestState};
 use std::path::{Path, PathBuf};

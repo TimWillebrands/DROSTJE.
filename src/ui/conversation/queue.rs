@@ -232,6 +232,7 @@ mod tests {
                 permission_mode: None,
                 worktree_id: None,
                 pull_request: None,
+                issues: Vec::new(),
                 draft: String::new(),
                 attachments: Vec::new(),
                 submission: None,
