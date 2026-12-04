@@ -6,6 +6,8 @@ use std::{
     process::Command,
 };
 
+mod changes;
+pub use changes::working_tree_rows;
 mod branches;
 pub use branches::{BranchStatus, FETCH_TIMEOUT, fetch_remotes, list_branches};
 mod shell_env;
@@ -309,6 +311,13 @@ const MAX_DIFF_BYTES: usize = 512 * 1024;
 const MAX_UNTRACKED_FILE_BYTES: usize = 128 * 1024;
 
 pub fn working_tree_diff(root: &Path) -> Result<RepositoryDiff> {
+    working_tree_diff_cached(root, None)
+}
+
+pub fn working_tree_diff_cached(
+    root: &Path,
+    previous: Option<RepositoryDiff>,
+) -> Result<RepositoryDiff> {
     let WorkingTreePatch {
         head_branch,
         patch,
@@ -317,7 +326,12 @@ pub fn working_tree_diff(root: &Path) -> Result<RepositoryDiff> {
         deletions,
         truncated,
     } = working_tree_patch(root)?;
-    let rows = std::sync::Arc::new(drostje_diff::parse(&patch));
+    let rows = previous
+        .filter(|previous| previous.patch == patch)
+        .map_or_else(
+            || std::sync::Arc::new(working_tree_rows(root, &patch)),
+            |previous| previous.rows,
+        );
     Ok(RepositoryDiff {
         head_branch,
         rows,
@@ -345,6 +359,7 @@ pub fn working_tree_patch(root: &Path) -> Result<WorkingTreePatch> {
         &[
             "diff",
             "--no-ext-diff",
+            "--full-index",
             "--no-textconv",
             "--no-color",
             "--unified=3",
@@ -365,6 +380,7 @@ pub fn working_tree_patch(root: &Path) -> Result<WorkingTreePatch> {
                     "diff",
                     "--cached",
                     "--no-ext-diff",
+                    "--full-index",
                     "--no-textconv",
                     "--no-color",
                     "--unified=3",
@@ -381,6 +397,7 @@ pub fn working_tree_patch(root: &Path) -> Result<WorkingTreePatch> {
                     &[
                         "diff",
                         "--no-ext-diff",
+                        "--full-index",
                         "--no-textconv",
                         "--no-color",
                         "--unified=3",
@@ -475,7 +492,13 @@ fn append_untracked_patch(root: &Path, path: &str, patch: &mut String) -> Result
         "Untracked file parent is outside the checkout"
     );
     let symlink = metadata.file_type().is_symlink();
-    let mode = if symlink { "120000" } else { "100644" };
+    let mode = if symlink {
+        "120000"
+    } else if metadata.permissions().mode() & 0o111 != 0 {
+        "100755"
+    } else {
+        "100644"
+    };
     let header = format!(
         "\ndiff --git a/{path} b/{path}\nnew file mode {mode}\n--- /dev/null\n+++ b/{path}\n"
     );
@@ -518,13 +541,16 @@ fn append_untracked_patch(root: &Path, path: &str, patch: &mut String) -> Result
         if append_diff_text(patch, &format!("@@ -0,0 +1,{} @@\n", text.lines().count())) {
             return Ok(true);
         }
-        for line in text.lines() {
+        for line in text.split_terminator('\n') {
             if patch.len() + line.len() + 2 > MAX_DIFF_BYTES {
                 return Ok(true);
             }
             patch.push('+');
             patch.push_str(line);
             patch.push('\n');
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            return Ok(append_diff_text(patch, "\\ No newline at end of file\n"));
         }
         Ok(false)
     } else {
@@ -1158,6 +1184,56 @@ mod tests {
     }
 
     #[test]
+    fn an_untracked_final_newline_change_invalidates_its_review_fingerprint() {
+        let repository = TempRepository::new();
+        let fingerprint = |diff: super::RepositoryDiff| {
+            diff.rows
+                .rows
+                .iter()
+                .find_map(|row| match &row.kind {
+                    drostje_diff::RowKind::File(file) if row.text.as_ref() == "new.txt" => {
+                        file.fingerprint.clone()
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        fs::write(repository.0.join("new.txt"), "same text").unwrap();
+        let before = fingerprint(working_tree_diff(&repository.0).unwrap());
+        fs::write(repository.0.join("new.txt"), "same text\n").unwrap();
+        let after = fingerprint(working_tree_diff(&repository.0).unwrap());
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn untracked_line_endings_and_executable_permissions_change_the_review_fingerprint() {
+        let repository = TempRepository::new();
+        let file = repository.0.join("new.txt");
+        let fingerprint = || {
+            working_tree_diff(&repository.0)
+                .unwrap()
+                .rows
+                .rows
+                .iter()
+                .find_map(|row| match &row.kind {
+                    drostje_diff::RowKind::File(file) if row.text.as_ref() == "new.txt" => {
+                        file.fingerprint.clone()
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        fs::write(&file, "same text\r\n").unwrap();
+        let crlf = fingerprint();
+        fs::write(&file, "same text\n").unwrap();
+        let lf = fingerprint();
+        assert_ne!(crlf, lf);
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ne!(lf, fingerprint());
+    }
+
+    #[test]
     fn working_tree_patch_is_the_diff_without_display_rows() {
         let repository = TempRepository::new();
         fs::write(repository.0.join("tracked.txt"), "after\n").unwrap();
@@ -1173,7 +1249,57 @@ mod tests {
             (diff.changed_files, diff.additions, diff.deletions)
         );
         assert_eq!(patch.truncated, diff.truncated);
-        assert_eq!(*diff.rows, drostje_diff::parse(&patch.patch));
+        assert!(
+            diff.rows
+                .valid_presentation_of(&drostje_diff::parse(&patch.patch))
+        );
+    }
+
+    #[test]
+    fn syntax_comparisons_read_the_head_blob_and_current_file_without_changing_git_counts() {
+        let repository = TempRepository::new();
+        fs::write(repository.0.join("source.rs"), "fn f() { call(value); }\n").unwrap();
+        git(&repository.0, &["add", "source.rs"]);
+        git(
+            &repository.0,
+            &[
+                "-c",
+                "user.name=DROSTJE.",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "source",
+            ],
+        );
+        fs::write(
+            repository.0.join("source.rs"),
+            "fn f() { call(Some(value)); }\n",
+        )
+        .unwrap();
+        let diff = working_tree_diff(&repository.0).unwrap();
+        assert_eq!(
+            (diff.changed_files, diff.additions, diff.deletions),
+            (1, 1, 1)
+        );
+        assert!(diff.rows.rows.iter().any(|row| matches!(&row.kind, drostje_diff::RowKind::File(file) if file.comparison == drostje_diff::Comparison::Syntax)));
+        let added = diff
+            .rows
+            .rows
+            .iter()
+            .find(|row| row.kind == drostje_diff::RowKind::Added)
+            .unwrap();
+        let emphasis: String = added
+            .emphasis
+            .iter()
+            .map(|range| &added.text[range.clone()])
+            .collect();
+        assert!(emphasis.contains("Some"));
+        assert!(!emphasis.contains("value"));
+        assert!(
+            diff.rows
+                .valid_presentation_of(&drostje_diff::parse(&diff.patch))
+        );
     }
 
     #[test]

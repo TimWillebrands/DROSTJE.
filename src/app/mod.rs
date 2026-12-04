@@ -307,6 +307,7 @@ impl AppState {
             }
         })
         .detach();
+        let project_diffs = ProjectDiffs::from_settings(&snapshot.settings);
         let mut state = Self {
             data_dir,
             store: durable_store,
@@ -339,7 +340,7 @@ impl AppState {
             edited_threads: HashSet::new(),
             registering: false,
             conversations: BTreeMap::new(),
-            project_diffs: ProjectDiffs::default(),
+            project_diffs,
             pull_requests: tracker::PullRequests::default(),
             drafts: HashMap::new(),
             editor: None,

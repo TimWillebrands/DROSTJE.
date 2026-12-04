@@ -611,6 +611,8 @@ pub struct DiffColors {
     pub added_sign: Hsla,
     pub removed: Hsla,
     pub removed_sign: Hsla,
+    pub added_emphasis: Hsla,
+    pub removed_emphasis: Hsla,
     pub hunk: Hsla,
     pub file: Hsla,
 }
@@ -623,6 +625,8 @@ pub fn diff_colors(cx: &App) -> DiffColors {
         added_sign: theme.success,
         removed: theme.danger.alpha(wash),
         removed_sign: theme.danger,
+        added_emphasis: theme.success.alpha(wash * 2.5),
+        removed_emphasis: theme.danger.alpha(wash * 2.5),
         hunk: theme.info.alpha(wash * 0.75),
         file: theme.muted,
     }

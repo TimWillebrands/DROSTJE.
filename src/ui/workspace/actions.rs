@@ -274,6 +274,9 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &ToggleChangesLayout, w, cx| {
             this.execute(Command::ToggleChangesLayout, w, cx)
         }))
+        .on_action(cx.listener(|this, action: &ToggleChangeReviewed, _, cx| {
+            this.toggle_change_reviewed(action, cx);
+        }))
         .on_action(cx.listener(|this, _: &OpenChangeInNeovim, w, cx| {
             this.execute(Command::OpenChangeInNeovim, w, cx)
         }))

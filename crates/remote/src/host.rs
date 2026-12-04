@@ -1299,9 +1299,16 @@ impl Host {
                 .count();
             diff.patch = patch;
         }
-        Ok(
-            json!({"head_branch":diff.head_branch,"patch":diff.patch,"changed_files":diff.changed_files,"additions":diff.additions,"deletions":diff.deletions,"truncated":diff.truncated}),
-        )
+        let rows = platform::working_tree_rows(&root, &diff.patch);
+        let rows = serde_json::to_vec(&rows)
+            .ok()
+            .filter(|bytes| bytes.len() <= 8 * 1024 * 1024)
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let mut value = json!({"head_branch":diff.head_branch,"patch":diff.patch,"changed_files":diff.changed_files,"additions":diff.additions,"deletions":diff.deletions,"truncated":diff.truncated});
+        if let Some(rows) = rows {
+            value["rows"] = rows;
+        }
+        Ok(value)
     }
 }
 fn reuse_images(
