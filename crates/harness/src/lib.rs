@@ -4,10 +4,15 @@ mod codex;
 mod commands;
 mod omp;
 mod opencode;
+mod permission;
 mod pi;
 mod stdio;
 pub use commands::{CommandCatalog, CommandSource, SlashCommand, invocation};
 use drostje_model::{ImageAttachment, ModelKey};
+pub use permission::{
+    ChildPermission, PermissionRank, PermissionRefusal, RankBounds, permission_bounds,
+    resolve_child_permission,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, time::SystemTime};
@@ -40,6 +45,7 @@ use uuid::Uuid;
 pub fn permission_modes(harness: &str) -> &'static [(&'static str, &'static str)] {
     match harness {
         "claude-code" => &[
+            ("default", "Ask"),
             ("acceptEdits", "Accept edits"),
             ("plan", "Plan"),
             ("auto", "Auto"),
@@ -547,6 +553,7 @@ mod tests {
         assert_eq!(
             permission_modes("claude-code"),
             [
+                ("default", "Ask"),
                 ("acceptEdits", "Accept edits"),
                 ("plan", "Plan"),
                 ("auto", "Auto"),

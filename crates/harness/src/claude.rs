@@ -2418,6 +2418,42 @@ mod tests {
     }
 
     #[test]
+    fn ask_mode_launches_claude_with_permission_mode_default() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("drostje-claude-ask-{}", Uuid::new_v4()));
+        let cwd = root.join("repo");
+        fs::create_dir_all(&cwd)?;
+        let executable = root.join("claude");
+        fs::write(
+            &executable,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.txt\"\n",
+        )?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
+        let (child, _, _) = prepare(&mut ConversationConfig {
+            credential_env: Vec::new(),
+            harness: "claude-code".into(),
+            executable,
+            cwd,
+            session_dir: root.join("session"),
+            session_ref: None,
+            model: None,
+            effort: None,
+            permission_mode: Some("default".into()),
+            browser_tools: None,
+            allow_empty_session: true,
+        })?;
+        drop(child);
+        let args = fs::read_to_string(root.join("args.txt"))?;
+        assert!(
+            args.contains("--permission-mode\ndefault\n"),
+            "argv: {args}"
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn fake_cli_exercises_session_prompt_permission_and_completion() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
 
