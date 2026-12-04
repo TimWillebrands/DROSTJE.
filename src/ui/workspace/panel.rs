@@ -300,6 +300,52 @@ impl BasePanel for WorkspacePanel {
         state
     }
 }
+struct ParentCrumb {
+    child: ThreadId,
+    title: String,
+    reason: Option<String>,
+}
+
+impl ParentCrumb {
+    fn render(self, title: String, owner: &WeakEntity<Workspace>) -> impl IntoElement {
+        let child = self.child;
+        let selector = format!("thread-tab-parent-{child}");
+        let owner = owner.clone();
+        let reason = self.reason.clone();
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .test_support()
+            .min_w_0()
+            .tooltip(move |window, cx| match &reason {
+                Some(reason) => Tooltip::new(reason.clone()).build(window, cx),
+                None => Tooltip::new(Command::OpenParent.label())
+                    .action(&OpenParent, None)
+                    .build(window, cx),
+            })
+            .child(
+                Breadcrumb::new()
+                    .min_w_0()
+                    .child(
+                        BreadcrumbItem::new(self.title)
+                            .max_w(rems(10.))
+                            .truncate()
+                            .disabled(self.reason.is_some())
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                let _ = owner.update(cx, |workspace, cx| {
+                                    workspace
+                                        .state
+                                        .update(cx, |state, _| state.select_thread(child));
+                                    workspace.execute(Command::OpenParent, window, cx);
+                                });
+                            }),
+                    )
+                    .child(BreadcrumbItem::new(title).min_w_0().truncate()),
+            )
+    }
+}
+
 impl Panel for WorkspacePanel {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.panel_title(cx);
@@ -382,6 +428,25 @@ impl Panel for WorkspacePanel {
                     .iter()
                     .find(|project| project.id == thread.project_id)
             });
+        let parent = state
+            .snapshot
+            .threads
+            .iter()
+            .find(|thread| thread.id == id)
+            .and_then(|thread| thread.subagent.as_ref())
+            .map(|link| ParentCrumb {
+                child: id,
+                title: state
+                    .snapshot
+                    .threads
+                    .iter()
+                    .find(|thread| thread.id == link.parent)
+                    .map_or_else(
+                        || crate::ui::network::subagents::MISSING.to_owned(),
+                        |parent| parent.title.clone(),
+                    ),
+                reason: state.open_parent_reason(id),
+            });
         let group = SharedString::from(format!("thread-tab-{id}"));
         let (middle, close) = (self.workspace.clone(), self.workspace.clone());
         let rename_input = self.workspace.upgrade().and_then(|workspace| {
@@ -432,7 +497,10 @@ impl Panel for WorkspacePanel {
                     tab.child(projects::inline_editor(&input, error, &self.workspace, cx))
                 }
                 None if titling => tab.child(ShimmerText::new(title)),
-                None => tab.child(title),
+                None => match parent {
+                    Some(parent) => tab.child(parent.render(title, &self.workspace)),
+                    None => tab.child(title),
+                },
             })
             .child(
                 div()
