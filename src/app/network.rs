@@ -74,9 +74,16 @@ impl NetworkState {
     pub(super) fn drain(&self) -> Option<NetworkDrain> {
         self.requests.clone().map(NetworkDrain)
     }
+
+    #[cfg(all(test, feature = "runtime-qa"))]
+    pub(super) fn capture_requests(&mut self) -> async_channel::Receiver<Request> {
+        let (requests, work) = async_channel::unbounded();
+        self.requests = Some(requests);
+        work
+    }
 }
 
-enum Request {
+pub(super) enum Request {
     Sync(Vec<Peer>),
     Barrier(async_channel::Sender<std::result::Result<(), String>>),
     Membership {
@@ -100,6 +107,13 @@ enum Request {
         attempt: Uuid,
         outcome: DeliveryOutcome,
     },
+    Report {
+        peers: Vec<Peer>,
+        child: ThreadId,
+        parent: ThreadId,
+        report: subagents::Report,
+        body: String,
+    },
 }
 enum Update {
     Snapshot(Arc<NetworkSnapshot>),
@@ -115,6 +129,7 @@ enum Update {
         result: std::result::Result<Option<DeliveryBatch>, String>,
     },
     Failed(String),
+    Notice(String),
 }
 
 pub(super) type PeerContext<'a> = (
@@ -268,6 +283,26 @@ impl AppState {
                                 .await;
                         }
                     }
+                    Request::Report {
+                        peers,
+                        child,
+                        parent,
+                        report,
+                        body,
+                    } => {
+                        let result = async {
+                            network.sync(peers).await?;
+                            network.report(child, parent, report, body).await
+                        }
+                        .await;
+                        if let Err(error) = result {
+                            let _ = updates
+                                .send(Update::Notice(format!(
+                                    "The Subagent's report was not sent to its parent: {error:#}"
+                                )))
+                                .await;
+                        }
+                    }
                 }
             }
         })
@@ -320,6 +355,7 @@ impl AppState {
                                 this.network.error = Some(error);
                                 this.pause_all_network_delivery();
                             }
+                            Update::Notice(text) => this.notice(NoticeLevel::Warning, text),
                         }
                         this.network.revision = this.network.revision.wrapping_add(1);
                         for thread in &this.snapshot.threads {
@@ -491,7 +527,7 @@ impl AppState {
                     .find(|member| member.thread == *thread)
                     .is_none_or(|member| self.thread_in_space(*thread, member.space));
                 (!live
-                    || !self.open_threads.contains(thread)
+                    || !self.network_attended(*thread)
                     || !self.network_context_eligible(*thread)
                     || !same_space)
                     .then_some(*thread)
@@ -509,6 +545,17 @@ impl AppState {
             ));
             self.pause_all_network_delivery();
         }
+    }
+
+    pub fn network_attended(&self, thread: ThreadId) -> bool {
+        self.open_threads.contains(&thread)
+            || self
+                .snapshot
+                .threads
+                .iter()
+                .find(|candidate| candidate.id == thread)
+                .and_then(|candidate| candidate.subagent.as_ref())
+                .is_some_and(|link| self.open_threads.contains(&link.parent))
     }
 
     pub fn network_joined(&self, thread: ThreadId) -> bool {
@@ -540,7 +587,7 @@ impl AppState {
         if self.shutting_down
             || self.storage_error.is_some()
             || self.network.snapshot.error.is_some()
-            || !self.open_threads.contains(&thread)
+            || !self.network_attended(thread)
             || !self.network_context_eligible(thread)
         {
             return false;
@@ -628,7 +675,7 @@ impl AppState {
     }
 
     fn network_runtime_reason(&self, thread: ThreadId) -> Option<String> {
-        if !self.open_threads.contains(&thread) {
+        if !self.network_attended(thread) {
             return Some("Open this Thread before enabling automatic delivery".into());
         }
         let Some(session) = self.conversations.get(&thread) else {
@@ -790,6 +837,69 @@ impl AppState {
             }
         }
         cx.emit(PresentationChange::Thread(thread));
+    }
+
+    pub(super) fn join_subagent(&mut self, child: ThreadId) -> std::result::Result<(), String> {
+        if let Some(reason) = self.network_membership_reason(child) {
+            return Err(reason);
+        }
+        let activation = self
+            .conversations
+            .get(&child)
+            .map(|session| session.generation)
+            .map(|generation| {
+                let activation = Uuid::new_v4();
+                self.runtime_network(child, generation).activation = Some(activation);
+                (generation, activation)
+            });
+        let request = Request::Membership {
+            peers: self.network_peers(),
+            thread: child,
+            joined: true,
+            activation,
+        };
+        let requests = self
+            .network
+            .requests
+            .as_ref()
+            .ok_or_else(|| "Network is unavailable".to_owned())?;
+        requests
+            .try_send(request)
+            .map_err(|error| format!("Network membership could not be queued: {error}"))?;
+        self.network.pending.insert(child);
+        Ok(())
+    }
+
+    pub(super) fn send_subagent_report(
+        &mut self,
+        child: ThreadId,
+        parent: ThreadId,
+        report: subagents::Report,
+        body: String,
+    ) {
+        let request = Request::Report {
+            peers: self.network_peers(),
+            child,
+            parent,
+            report,
+            body,
+        };
+        let queued = match &self.network.requests {
+            Some(requests) => requests
+                .try_send(request)
+                .map_err(|error| error.to_string()),
+            None => Err(self
+                .network
+                .error
+                .clone()
+                .unwrap_or_else(|| "Network is unavailable".into())),
+        };
+        if let Err(error) = queued {
+            self.notice(
+                NoticeLevel::Warning,
+                format!("The Subagent's report was not sent to its parent: {error}"),
+            );
+        }
     }
 
     pub(super) fn schedule_network_delivery(&mut self) {
@@ -1103,6 +1213,26 @@ impl AppState {
         }
     }
 
+    pub(super) fn runtime_caller(
+        &self,
+        thread: ThreadId,
+        token: Uuid,
+    ) -> std::result::Result<(), String> {
+        if self.shutting_down || self.storage_error.is_some() {
+            return Err(
+                "Agent tools are unavailable while shutting down or storage is read-only".into(),
+            );
+        }
+        if !self
+            .conversations
+            .get(&thread)
+            .is_some_and(|session| session.generation == token)
+        {
+            return Err("Tool capability no longer belongs to this Conversation runtime".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn network_tool(
         &mut self,
         thread: ThreadId,
@@ -1110,20 +1240,8 @@ impl AppState {
         action: Action,
         reply: std::sync::mpsc::Sender<std::result::Result<Value, String>>,
     ) {
-        if self.shutting_down || self.storage_error.is_some() {
-            let _ = reply.send(Err(
-                "Network is unavailable while shutting down or storage is read-only".into(),
-            ));
-            return;
-        }
-        if !self
-            .conversations
-            .get(&thread)
-            .is_some_and(|session| session.generation == token)
-        {
-            let _ = reply.send(Err(
-                "Network capability no longer belongs to this Conversation runtime".into(),
-            ));
+        if let Err(error) = self.runtime_caller(thread, token) {
+            let _ = reply.send(Err(error));
             return;
         }
         let Some(requests) = &self.network.requests else {
