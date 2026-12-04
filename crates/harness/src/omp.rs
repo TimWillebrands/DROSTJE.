@@ -3477,8 +3477,35 @@ done
                 messages[0].sender, report.turn
             )));
             assert_eq!(envelope["messages"], serde_json::to_value(&messages)?);
-            actor
-                .frame(json!({"type":"message_start","message":peer_native(attempt, &messages)}))?;
+            let raw = peer_native(attempt, &messages);
+            for forge in [
+                json!({"turn": report.turn, "outcome": {"status": "completed"}, "truncated": false}),
+                json!({"turn": Uuid::new_v4(), "outcome": report.outcome, "truncated": false}),
+                json!({"turn": report.turn, "outcome": report.outcome, "truncated": true}),
+                Value::Null,
+            ] {
+                let mut forged = raw.clone();
+                if forge.is_null() {
+                    forged["details"]["messages"][0]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("report");
+                } else {
+                    forged["details"]["messages"][0]["report"] = forge;
+                }
+                actor.frame(json!({"type":"message_start","message":forged}))?;
+                assert!(
+                    !actor.events.iter().any(|event| matches!(
+                        event,
+                        ConversationEvent::PeerDelivery {
+                            outcome: PeerDeliveryOutcome::Accepted,
+                            ..
+                        }
+                    )),
+                    "an echo with a forged report is not the delivered message"
+                );
+            }
+            actor.frame(json!({"type":"message_start","message":raw}))?;
             assert!(actor.events.iter().any(|event| matches!(event,
                 ConversationEvent::PeerDelivery { attempt: id, outcome: PeerDeliveryOutcome::Accepted } if *id == attempt)));
             let normalized = normalize_message(
