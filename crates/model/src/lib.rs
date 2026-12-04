@@ -227,6 +227,33 @@ pub struct RemoteLocation {
     pub project: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentOutcome {
+    Completed,
+    Stopped,
+    Failed,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentTurn {
+    pub request_id: Uuid,
+    pub started_at: String,
+    #[serde(default)]
+    pub settled_at: Option<String>,
+    #[serde(default)]
+    pub outcome: Option<SubagentOutcome>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentLink {
+    pub parent: ThreadId,
+    pub request_id: String,
+    #[serde(default)]
+    pub turn: Option<SubagentTurn>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Thread {
     pub id: ThreadId,
@@ -251,6 +278,8 @@ pub struct Thread {
     pub pull_request: Option<PullRequestLink>,
     #[serde(default)]
     pub issues: Vec<IssueLink>,
+    #[serde(default)]
+    pub subagent: Option<SubagentLink>,
     pub draft: String,
     pub attachments: Vec<ImageAttachment>,
     pub submission: Option<Value>,
@@ -369,5 +398,59 @@ mod tests {
         assert_eq!(restored.remote, thread.remote);
         assert!(restored.execution_started);
         assert_eq!(restored.draft, "Unsent");
+    }
+
+    #[test]
+    fn a_thread_saved_before_subagents_is_not_a_subagent_and_links_roundtrip() {
+        let value = serde_json::json!({
+            "id": Uuid::new_v4(), "project_id": Uuid::new_v4(),
+            "kind": "conversation", "factory": null, "title": "Before Subagents",
+            "harness": "claude-code", "session_ref": null, "model": null,
+            "draft": "", "attachments": [], "submission": null,
+            "archived": false, "created_at": "2026-12-01", "updated_at": "2026-12-01"
+        });
+        let mut thread: super::Thread = serde_json::from_value(value).unwrap();
+        assert_eq!(thread.subagent, None);
+        let link = super::SubagentLink {
+            parent: Uuid::new_v4(),
+            request_id: "review-1".into(),
+            turn: None,
+        };
+        let without_turn: super::SubagentLink = serde_json::from_value(serde_json::json!({
+            "parent": link.parent, "request_id": "review-1"
+        }))
+        .unwrap();
+        assert_eq!(without_turn, link);
+        let outcomes = [
+            None,
+            Some(super::SubagentOutcome::Completed),
+            Some(super::SubagentOutcome::Stopped),
+            Some(super::SubagentOutcome::Failed),
+            Some(super::SubagentOutcome::Unknown),
+        ];
+        for outcome in outcomes {
+            thread.subagent = Some(super::SubagentLink {
+                turn: Some(super::SubagentTurn {
+                    request_id: Uuid::new_v4(),
+                    started_at: "2026-12-04T10:00:00Z".into(),
+                    settled_at: outcome.map(|_| "2026-12-04T10:05:00Z".into()),
+                    outcome,
+                }),
+                ..link.clone()
+            });
+            let restored: super::Thread =
+                serde_json::from_value(serde_json::to_value(&thread).unwrap()).unwrap();
+            assert_eq!(restored.subagent, thread.subagent);
+        }
+        assert_eq!(
+            serde_json::to_value([
+                super::SubagentOutcome::Completed,
+                super::SubagentOutcome::Stopped,
+                super::SubagentOutcome::Failed,
+                super::SubagentOutcome::Unknown,
+            ])
+            .unwrap(),
+            serde_json::json!(["completed", "stopped", "failed", "unknown"])
+        );
     }
 }
