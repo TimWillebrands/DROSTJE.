@@ -187,13 +187,14 @@ fn render_content(
                 .min_h(rems(4.))
                 .min_w_0()
                 .when(untouched, |area| {
-                    area.child(
-                        div()
-                            .absolute()
-                            .size_full()
-                            .overflow_hidden()
-                            .child(super::cootje::Cootje::new(super::cootje::Pose::Scribe)),
-                    )
+                    area.child(div().absolute().size_full().overflow_hidden().child(
+                        super::cootje::Cootje::new(
+                            super::cootje::Pose::Scribe,
+                            super::cootje::Rain::from_setting(
+                                state.snapshot.settings.get(super::cootje::RAIN_SETTING),
+                            ),
+                        ),
+                    ))
                 })
                 .child(
                     transcript

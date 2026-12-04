@@ -23,6 +23,7 @@ pub(in crate::ui) mod usage;
 mod welcome;
 
 pub(super) use blocks::block;
+pub(in crate::ui) use cootje::{RAIN_SETTING, Rain, RainKnob};
 pub(in crate::ui) use images::{IMAGE_PREVIEW_CONTEXT, ImagePreview, ImageZoom};
 pub use markdown::Markdown;
 pub(super) use markdown::file_references;
