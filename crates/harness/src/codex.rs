@@ -227,6 +227,7 @@ struct Actor {
     transcript: File,
     records: HashMap<String, Value>,
     rate_limits: Option<Value>,
+    spend: crate::spend::RunningTotal,
     idle_sleep_assertion: Option<IdleSleepAssertion>,
     effort_warned: bool,
 }
@@ -283,6 +284,7 @@ impl Actor {
             transcript,
             records,
             rate_limits: None,
+            spend: crate::spend::RunningTotal::new(false),
             idle_sleep_assertion: None,
             effort_warned: false,
         })
@@ -970,6 +972,10 @@ impl Actor {
         self.current_model = answer["model"].as_str().map(str::to_owned);
         self.session_ref = serde_json::to_string(&json!({"thread":thread,"cwd":self.config.cwd}))?;
         self.thread = Some(thread);
+        self.spend = crate::spend::RunningTotal::new(self.saved.is_none());
+        if let Some(spend) = self.spend.current() {
+            self.emit(ConversationEvent::UsageUpdated(spend));
+        }
         self.messages.clear();
         self.message_index.clear();
         for turn in answer["thread"]["turns"].as_array().into_iter().flatten() {
@@ -1280,6 +1286,13 @@ impl Actor {
                         used_tokens: used,
                         max_tokens: max,
                     }));
+                }
+                let spend = match parse_spend(&usage["total"]) {
+                    Some(total) => self.spend.observe(total),
+                    None => self.spend.gap(),
+                };
+                if let Some(spend) = spend {
+                    self.emit(ConversationEvent::UsageUpdated(spend));
                 }
             }
             "account/rateLimits/updated" => {
@@ -1694,6 +1707,17 @@ fn parse_models(models: &[Value], provider: &str) -> Vec<ModelChoice> {
             })
         })
         .collect()
+}
+
+fn parse_spend(total: &Value) -> Option<TokenSpend> {
+    let field = |key: &str| total[key].as_u64();
+    Some(TokenSpend {
+        input: field("inputTokens")?,
+        output: field("outputTokens")?,
+        cache_read: field("cachedInputTokens"),
+        cache_write: field("cacheWriteInputTokens"),
+        reasoning: field("reasoningOutputTokens"),
+    })
 }
 
 fn parse_limits(snapshot: &Value) -> Vec<UsageLimit> {
@@ -2688,6 +2712,9 @@ while IFS= read -r line; do
     *'"method":"initialized"'*) ;;
     *'"method":"thread/resume"'*'missing-thread'*)
       printf '{"id":%s,"error":{"code":-32600,"message":"no rollout found for thread id missing-thread"}}\n' "$id" ;;
+    *'"method":"thread/resume"'*'resumed-thread'*)
+      printf '{"id":%s,"result":{"thread":{"id":"resumed-thread","turns":[]},"model":"gpt-a","modelProvider":"openai"}}\n' "$id"
+      printf '%s\n' '{"method":"thread/tokenUsage/updated","params":{"threadId":"resumed-thread","turnId":"turn-0","tokenUsage":{"total":{"totalTokens":28119,"inputTokens":27936,"cachedInputTokens":24320,"cacheWriteInputTokens":0,"outputTokens":183,"reasoningOutputTokens":0},"last":{"totalTokens":28119,"inputTokens":0,"cachedInputTokens":0,"outputTokens":0,"reasoningOutputTokens":0},"modelContextWindow":258400}}}' ;;
     *'"method":"thread/start"'*)
       printf '{"id":%s,"result":{"thread":{"id":"thread-1","turns":[]},"model":"gpt-a","modelProvider":"openai"}}\n' "$id" ;;
     *'"method":"skills/list"'*)
@@ -2711,7 +2738,7 @@ while IFS= read -r line; do
     *'"id":"approval-1","result":{"decision":{"acceptWithExecpolicyAmendment"'*)
       printf '%s\n' '{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"commandExecution","id":"cmd-1","command":"cargo check","cwd":"/repo","status":"completed","aggregatedOutput":"ok","exitCode":0}}}'
       printf '%s\n' '{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"msg-1","text":"Hello"}}}'
-      printf '%s\n' '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"turn-1","tokenUsage":{"last":{"totalTokens":1200},"modelContextWindow":200000}}}'
+      printf '%s\n' '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"turn-1","tokenUsage":{"total":{"totalTokens":9362,"inputTokens":9015,"cachedInputTokens":6528,"cacheWriteInputTokens":0,"outputTokens":347,"reasoningOutputTokens":176},"last":{"totalTokens":1200},"modelContextWindow":200000}}}'
       printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed","items":[]}}}' ;;
     *'"id":"approval-1"'*)
       printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"failed","error":{"message":"wrong decision"},"items":[]}}}' ;;
@@ -2865,6 +2892,22 @@ done
                 max_tokens: 200_000
             })
         )));
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                ConversationEvent::UsageUpdated(ConversationSpend {
+                    tokens: TokenSpend {
+                        input: 9015,
+                        output: 347,
+                        cache_read: Some(6528),
+                        cache_write: Some(0),
+                        reasoning: Some(176),
+                    },
+                    coverage: SpendCoverage::Complete,
+                })
+            )),
+            "a started thread's total is the whole Conversation's spend"
+        );
 
         fake.send(ConversationCommand::SelectModel(ModelKey {
             provider: "openai".into(),
@@ -2897,6 +2940,40 @@ done
     }
 
     #[test]
+    fn resumed_thread_spend_is_partial_because_codex_restarts_its_total_on_resume() -> Result<()> {
+        let fake = Fake::open(Some("resumed-thread".into()), None)?;
+        let events = fake.until(|event| matches!(event, ConversationEvent::UsageUpdated(_)))?;
+        assert_eq!(
+            events.iter().find_map(|event| match event {
+                ConversationEvent::UsageUpdated(spend) => Some(*spend),
+                _ => None,
+            }),
+            Some(ConversationSpend {
+                tokens: TokenSpend {
+                    input: 27_936,
+                    output: 183,
+                    cache_read: Some(24_320),
+                    cache_write: Some(0),
+                    reasoning: Some(0),
+                },
+                coverage: SpendCoverage::Partial,
+            })
+        );
+        assert_eq!(
+            parse_spend(&json!({"totalTokens":5,"inputTokens":4})),
+            None,
+            "a total without output tokens is not guessed"
+        );
+        assert_eq!(
+            parse_spend(&json!({"totalTokens":5,"inputTokens":4,"cachedInputTokens":1,"outputTokens":1,"reasoningOutputTokens":0}))
+                .and_then(|spend| spend.cache_write),
+            None,
+            "older app-servers omit cache writes; they stay unreported"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn fake_app_server_replaces_an_unstarted_thread_admits_peers_and_interrupts() -> Result<()> {
         let fake = Fake::open(Some("missing-thread".into()), None)?;
         let events = fake.until(|event| {
@@ -2906,6 +2983,20 @@ done
             )
         })?;
         assert!(events.iter().any(|event| matches!(event, ConversationEvent::Notice { text, .. } if text.contains("never started"))));
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                ConversationEvent::UsageUpdated(ConversationSpend {
+                    tokens: TokenSpend {
+                        input: 0,
+                        output: 0,
+                        ..
+                    },
+                    coverage: SpendCoverage::Complete,
+                })
+            )),
+            "the replacement thread is new, so nothing was spent before it"
+        );
         assert!(events.iter().any(|event| matches!(event, ConversationEvent::Ready { session_ref, .. } if session_ref.contains("thread-1"))));
 
         let (lifetime, cancelled) = async_channel::bounded(1);

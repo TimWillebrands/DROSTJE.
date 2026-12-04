@@ -6,6 +6,7 @@ mod omp;
 mod opencode;
 mod permission;
 mod pi;
+mod spend;
 mod stdio;
 pub use commands::{CommandCatalog, CommandSource, SlashCommand, invocation};
 use drostje_model::{ImageAttachment, ModelKey};
@@ -61,6 +62,10 @@ pub fn permission_modes(harness: &str) -> &'static [(&'static str, &'static str)
         "opencode" => &[("build", "Build"), ("plan", "Plan")],
         _ => &[],
     }
+}
+
+pub fn reports_token_spend(harness: &str) -> bool {
+    matches!(harness, "omp" | "pi" | "claude-code" | "codex")
 }
 
 pub fn auto_permission_mode(harness: &str) -> Option<&'static str> {
@@ -309,6 +314,29 @@ pub struct ContextUsage {
     pub used_tokens: u64,
     pub max_tokens: u64,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenSpend {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub reasoning: Option<u64>,
+}
+impl TokenSpend {
+    pub fn total(&self) -> u64 {
+        self.input.saturating_add(self.output)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpendCoverage {
+    Complete,
+    Partial,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationSpend {
+    pub tokens: TokenSpend,
+    pub coverage: SpendCoverage,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LimitWindow {
     FiveHour,
@@ -431,6 +459,7 @@ pub enum ConversationEvent {
         lines: Vec<String>,
     },
     ContextUsageUpdated(ContextUsage),
+    UsageUpdated(ConversationSpend),
     LimitsUpdated(Vec<UsageLimit>),
     Notice {
         level: String,

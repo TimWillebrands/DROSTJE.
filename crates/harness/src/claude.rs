@@ -342,6 +342,7 @@ struct Actor {
     model_requests: HashMap<String, ModelKey>,
     models_reported: bool,
     usage_requests: Vec<&'static str>,
+    spend: crate::spend::RunningTotal,
     slash_commands: Option<Value>,
     terminal_commands: Vec<String>,
     mcp: Option<mcp::McpCommand>,
@@ -363,6 +364,10 @@ impl Actor {
             .open(&session.transcript_path)
             .context("Open Claude Code transcript")?;
         let peer = peer::Inbox::new(child.child.id(), session.id);
+        let spend = crate::spend::RunningTotal::new(!session.resume);
+        let mut events =
+            VecDeque::from([ConversationEvent::StateChanged(ConversationState::Starting)]);
+        events.extend(spend.current().map(ConversationEvent::UsageUpdated));
         Ok(Self {
             config,
             session,
@@ -370,7 +375,7 @@ impl Actor {
             commands: Commands::new(commands)?,
             stderr_open: true,
             output,
-            events: VecDeque::from([ConversationEvent::StateChanged(ConversationState::Starting)]),
+            events,
             state: ConversationState::Starting,
             init_deadline: None,
             initialized: false,
@@ -396,6 +401,7 @@ impl Actor {
             model_requests: HashMap::new(),
             models_reported: false,
             usage_requests: Vec::new(),
+            spend,
             mcp: None,
         })
     }
@@ -1096,6 +1102,19 @@ impl Actor {
                 }
             }
             "result" => {
+                let spend = match parse_spend(&frame["modelUsage"]) {
+                    Some(total) => self.spend.observe(total),
+                    None if frame["modelUsage"]
+                        .as_object()
+                        .is_some_and(|models| !models.is_empty()) =>
+                    {
+                        self.spend.gap()
+                    }
+                    None => None,
+                };
+                if let Some(spend) = spend {
+                    self.emit(ConversationEvent::UsageUpdated(spend));
+                }
                 if frame["origin"]["kind"] == "peer" || !peer_ids.is_empty() {
                     self.emit(ConversationEvent::Diagnostic {
                         label: "Claude native peer result".into(),
@@ -1543,6 +1562,27 @@ fn parse_context_usage(answer: &Value) -> Option<ContextUsage> {
         used_tokens,
         max_tokens,
     })
+}
+
+fn parse_spend(model_usage: &Value) -> Option<TokenSpend> {
+    model_usage
+        .as_object()?
+        .values()
+        .map(|usage| {
+            let field = |key: &str| usage[key].as_u64();
+            let cache_read = field("cacheReadInputTokens")?;
+            let cache_write = field("cacheCreationInputTokens")?;
+            Some(TokenSpend {
+                input: field("inputTokens")?
+                    .saturating_add(cache_read)
+                    .saturating_add(cache_write),
+                output: field("outputTokens")?,
+                cache_read: Some(cache_read),
+                cache_write: Some(cache_write),
+                reasoning: field("thinkingTokens"),
+            })
+        })
+        .reduce(|sum, usage| Some(sum?.plus(usage?)))?
 }
 
 fn parse_limits(answer: &Value) -> Option<Vec<UsageLimit>> {
@@ -2301,6 +2341,47 @@ mod tests {
     }
 
     #[test]
+    fn result_spend_is_model_usage_including_native_subagents_not_main_loop_usage() {
+        let result = json!({
+            "type":"result","subtype":"success","is_error":false,"num_turns":3,
+            "result":"Done","stop_reason":"end_turn","total_cost_usd":0.41,
+            "usage":{"input_tokens":6,"cache_creation_input_tokens":2400,
+                "cache_read_input_tokens":48000,"output_tokens":900,
+                "server_tool_use":{"web_search_requests":0},"service_tier":"standard"},
+            "modelUsage":{
+                "claude-opus-5-5":{"inputTokens":6,"outputTokens":900,"thinkingTokens":120,
+                    "cacheReadInputTokens":48000,"cacheCreationInputTokens":2400,
+                    "webSearchRequests":0,"costUSD":0.33,"contextWindow":200000,"maxOutputTokens":128000},
+                "claude-haiku-4-5":{"inputTokens":3000,"outputTokens":400,
+                    "cacheReadInputTokens":12000,"cacheCreationInputTokens":1000,
+                    "webSearchRequests":0,"costUSD":0.08,"contextWindow":200000,"maxOutputTokens":64000}
+            }
+        });
+        assert_eq!(
+            parse_spend(&result["modelUsage"]),
+            Some(TokenSpend {
+                input: 6 + 48_000 + 2_400 + 3_000 + 12_000 + 1_000,
+                output: 1_300,
+                cache_read: Some(60_000),
+                cache_write: Some(3_400),
+                reasoning: None,
+            }),
+            "the subagent's model counts; reasoning is unreported when one model omits it"
+        );
+        assert_eq!(
+            parse_spend(&json!({})),
+            None,
+            "synthetic results carry no calls"
+        );
+        assert_eq!(parse_spend(&Value::Null), None);
+        assert_eq!(
+            parse_spend(&json!({"claude-opus-5-5":{"inputTokens":1}})),
+            None,
+            "a model entry without its counts is not guessed"
+        );
+    }
+
+    #[test]
     fn usage_answers_map_context_and_plan_windows() {
         assert_eq!(
             parse_context_usage(&json!({"totalTokens":84_000,"maxTokens":200_000,"percentage":42})),
@@ -2500,7 +2581,7 @@ while IFS= read -r line; do
     *'"updatedPermissions":[{'*'"type":"addRules"'*)
       printf '%s\n' '{"type":"assistant","uuid":"event-1","message":{"id":"message-1","content":[{"type":"text","text":"Checking"}]}}'
       printf '%s\n' '{"type":"assistant","uuid":"event-2","message":{"id":"message-1","content":[{"type":"text","text":"Done"}]}}'
-      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Done","usage":{"input_tokens":2,"cache_creation_input_tokens":300,"cache_read_input_tokens":4000,"output_tokens":50},"modelUsage":{"claude-test":{"inputTokens":2,"outputTokens":50,"thinkingTokens":10,"cacheReadInputTokens":4000,"cacheCreationInputTokens":300,"webSearchRequests":0,"costUSD":0.01,"contextWindow":200000,"maxOutputTokens":64000}}}'
       ;;
     *'"type":"control_response"'*)
       printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["permission answer lacked updatedPermissions"]}'
@@ -2538,8 +2619,10 @@ done
         let mut catalog = Vec::new();
         let mut context = None;
         let mut limits = None;
+        let mut spend = None;
         while catalog.len() != 2 || context.is_none() || limits.is_none() {
             match receive()? {
+                ConversationEvent::UsageUpdated(reported) => spend = Some(reported),
                 ConversationEvent::Ready { models, .. } => catalog = models,
                 ConversationEvent::ContextUsageUpdated(usage) => context = Some(usage),
                 ConversationEvent::LimitsUpdated(windows) => limits = Some(windows),
@@ -2552,6 +2635,14 @@ done
                 used_tokens: 84_000,
                 max_tokens: 200_000
             })
+        );
+        assert_eq!(
+            spend,
+            Some(ConversationSpend {
+                tokens: TokenSpend::default(),
+                coverage: SpendCoverage::Complete
+            }),
+            "a new session starts with nothing spent"
         );
         let limits = limits.unwrap_or_default();
         assert_eq!(
@@ -2654,12 +2745,14 @@ done
             })?;
 
         let mut assistant = Vec::new();
+        let mut spent = None;
         let mut completed = false;
         while !completed {
             match receive()? {
                 ConversationEvent::MessageUpdated(message) if message.role == "assistant" => {
                     assistant.push(message.id.clone());
                 }
+                ConversationEvent::UsageUpdated(reported) => spent = Some(reported),
                 ConversationEvent::TurnSettled {
                     request_id: seen,
                     outcome,
@@ -2671,6 +2764,20 @@ done
                 _ => {}
             }
         }
+        assert_eq!(
+            spent,
+            Some(ConversationSpend {
+                tokens: TokenSpend {
+                    input: 4_302,
+                    output: 50,
+                    cache_read: Some(4_000),
+                    cache_write: Some(300),
+                    reasoning: Some(10),
+                },
+                coverage: SpendCoverage::Complete
+            }),
+            "the turn's spend arrives before it settles"
+        );
         assert_eq!(
             assistant,
             ["event-1", "event-2"],

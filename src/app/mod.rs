@@ -25,7 +25,7 @@ use persistence::Write;
 pub use phones::{PHONE_SERVER_SETTING, PHONE_TOKEN_ENV_SETTING, PairedPhone, PhonePairingStatus};
 mod project_diff;
 mod session;
-pub use session::ConversationSession;
+pub use session::{ConversationSession, SpendStatus};
 mod issues;
 mod setup;
 mod shutdown;
@@ -38,8 +38,8 @@ pub use transcript::{CallRef, harness_note_hidden, trailing_calls};
 mod worktrees;
 use crate::harness::{
     self, CommandCatalog, ContentBlock, ContextUsage, ConversationCommand, ConversationEvent,
-    ConversationHandle, ConversationState, Message, ModelChoice, ToolActivity, TurnOutcome,
-    UsageLimit, UserAnswer, UserRequest, UserRequestKind,
+    ConversationHandle, ConversationSpend, ConversationState, Message, ModelChoice, SpendCoverage,
+    TokenSpend, ToolActivity, TurnOutcome, UsageLimit, UserAnswer, UserRequest, UserRequestKind,
 };
 use crate::{model::*, platform, store::Store};
 pub use activity::{ThreadActivity, ThreadCondition};
