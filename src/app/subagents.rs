@@ -860,11 +860,11 @@ impl AppState {
         };
         let child = build_subagent(parent, &plan, worktree_id, platform::now());
         let id = child.id;
-        let saved = self.persist_thread(child);
         if let Err(error) = self.register_thread_membership(id, parent.project_id, space) {
             fail(waiters, format!("{error:#}"));
             return;
         }
+        let saved = self.persist_thread(child);
         self.ensure_conversation(id);
         if let Some(session) = self.conversations.get_mut(&id) {
             session.auto_dispatch = true;

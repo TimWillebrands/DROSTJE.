@@ -1636,3 +1636,38 @@ fn interrupting_a_parent_cancels_the_worktree_spawns_still_waiting_for_a_checkou
         "a checkout made for a cancelled spawn is discarded"
     );
 }
+
+#[gpui_kit::test]
+fn a_spawn_whose_child_cannot_join_a_space_leaves_nothing_a_retry_could_find(
+    cx: &mut TestAppContext,
+) {
+    let f = open(cx);
+    let parent = parent(&f, cx, "omp", None);
+    let threads = thread_count(&f, cx);
+    let writer = f.state.update(cx, |state, _| {
+        let (closed, _) = async_channel::bounded(1);
+        std::mem::replace(&mut state.writes, closed)
+    });
+    let refused = spawn(
+        &f,
+        cx,
+        &parent,
+        json!({"prompt": "Retry me", "request_id": "retry"}),
+    );
+    let error = refused.unwrap_err();
+    assert!(error.to_lowercase().contains("storage"), "{error}");
+    assert_eq!(thread_count(&f, cx), threads, "no half-created child");
+    f.state.update(cx, |state, _| {
+        state.writes = writer;
+        state.storage_error = None;
+    });
+    let retried = spawn(
+        &f,
+        cx,
+        &parent,
+        json!({"prompt": "Retry me", "request_id": "retry"}),
+    )
+    .unwrap();
+    assert_eq!(retried["existing"], json!(false));
+    assert_eq!(retried["status"], json!("starting"));
+}
