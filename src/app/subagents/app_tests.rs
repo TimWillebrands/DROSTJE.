@@ -1671,3 +1671,26 @@ fn a_spawn_whose_child_cannot_join_a_space_leaves_nothing_a_retry_could_find(
     assert_eq!(retried["existing"], json!(false));
     assert_eq!(retried["status"], json!("starting"));
 }
+
+#[gpui_kit::test]
+fn open_parent_names_a_parent_moved_to_another_space_as_moved_not_archived(
+    cx: &mut TestAppContext,
+) {
+    let f = open(cx);
+    let parent = parent(&f, cx, "omp", None);
+    let child = spawned(
+        &f,
+        cx,
+        &parent,
+        json!({"prompt": "Stay here", "request_id": "stay"}),
+    )
+    .id;
+    f.state.update(cx, |state, _| {
+        let elsewhere = state.create_space("Elsewhere").unwrap();
+        state.move_thread_to_space(parent.id, elsewhere).unwrap();
+        assert_eq!(
+            state.open_parent_reason(child),
+            Some(PARENT_IN_ANOTHER_SPACE.into())
+        );
+    });
+}

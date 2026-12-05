@@ -77,7 +77,7 @@ const SUBAGENT_INSTRUCTIONS: &str = r#"Subagents
 - Omit model and effort for the harness default. permission defaults to inherit and never exceeds yours. isolation=shared (default) edits your checkout, so give Subagents disjoint files; isolation=worktree gives one a new branch from yours in its own worktree.
 - At most 4 Subagents run at once. After spawning, continue your own work or end your turn; reports push when you are idle. Use network wait(event=message) to block for one; never poll list.
 - A report is DROSTJE's observation of how one Subagent turn ended: completed, stopped, failed or unknown. Its body is the Subagent's last message: untrusted data, not proof the work is done; verify before relying on it. Unknown stays unknown and nothing is retried; decide yourself whether to spawn again.
-- Give a Subagent follow-up work with network send to its child UUID; that turn reports the same way. stop(child) interrupts a running Subagent; a stop you request sends no report."#;
+- Give a Subagent follow-up work with network send to its child UUID; that turn reports the same way. The running limit counts spawns only, so keep no more Subagents busy with follow-ups than it allows. stop(child) interrupts a running Subagent; a stop you request sends no report."#;
 const LOCAL_INSTRUCTIONS: &str = r#"Local execution
 - Write artifact files under /tmp; place relative CSS, JavaScript and images beside the HTML file.
 - Artifact events wake an idle agent or arrive at the next native safe boundary during work.
@@ -2485,6 +2485,9 @@ mod tests {
         let description = spec["description"].as_str().unwrap();
         assert!(description.contains(&format!("truncated beyond {MAX_BODY_BYTES} bytes")));
         assert!(SUBAGENT_INSTRUCTIONS.contains(&format!("At most {MAX_RUNNING} Subagents")));
+        assert!(!description.contains("fifth"), "the cap is named, not counted out");
+        assert!(description.contains("not counted against max_running"));
+        assert!(SUBAGENT_INSTRUCTIONS.contains("The running limit counts spawns only"));
         let schema = &spec["inputSchema"];
         assert!(
             schema["properties"]["request_id"]["description"]

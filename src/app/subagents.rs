@@ -10,6 +10,8 @@ pub const STOP_RUNNING_SUBAGENTS_FIRST: &str = "Stop its running Subagents first
 pub const NOT_A_SUBAGENT: &str = "This Conversation is not a Subagent";
 pub const SUBAGENT_NOT_RUNNING: &str = "Subagent is not running";
 pub const PARENT_ARCHIVED: &str = "Parent Conversation was archived";
+pub const PARENT_IN_ANOTHER_SPACE: &str = "Parent Conversation is in another Space";
+pub const PARENT_MISSING: &str = "Parent Conversation no longer exists";
 pub const SUBAGENT_CANNOT_START_SUBAGENTS: &str = "A Subagent cannot start Subagents of its own";
 const MAX_TITLE_CHARS: usize = 200;
 const RUNTIME_STOPPED: &str = "Runtime stopped before the turn reported an end";
@@ -515,13 +517,19 @@ impl AppState {
         else {
             return Some(NOT_A_SUBAGENT.into());
         };
-        let available = self
+        match self
             .snapshot
             .threads
             .iter()
-            .any(|thread| thread.id == link.parent && !thread.archived)
-            && self.thread_in_active_space(link.parent);
-        (!available).then(|| PARENT_ARCHIVED.into())
+            .find(|thread| thread.id == link.parent)
+        {
+            None => Some(PARENT_MISSING.into()),
+            Some(parent) if parent.archived => Some(PARENT_ARCHIVED.into()),
+            Some(_) if !self.thread_in_active_space(link.parent) => {
+                Some(PARENT_IN_ANOTHER_SPACE.into())
+            }
+            Some(_) => None,
+        }
     }
 
     pub fn open_parent(&mut self, child: ThreadId) {
