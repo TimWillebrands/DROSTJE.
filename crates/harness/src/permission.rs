@@ -46,13 +46,13 @@ impl RankBounds {
 fn offered_mode_rank(harness: &str, mode: &str) -> Option<PermissionRank> {
     use PermissionRank::*;
     Some(match (harness, mode) {
-        ("claude-code", "plan" | "dontAsk") => ReadOnly,
-        ("claude-code", "default") => Ask,
+        ("claude-code", "plan") => ReadOnly,
+        ("claude-code", "default" | "dontAsk") => Ask,
         ("claude-code", "acceptEdits") => AcceptEdits,
         ("claude-code", "auto") => Auto,
         ("claude-code", "bypassPermissions") => FullAccess,
         ("codex", "read-only") => ReadOnly,
-        ("codex", "ask") => Ask,
+        ("codex", "ask") => AcceptEdits,
         ("codex", "auto") => Auto,
         ("codex", "full-access") => FullAccess,
         ("opencode", "plan") => ReadOnly,
@@ -65,7 +65,6 @@ pub fn permission_bounds(harness: &str, mode: Option<&str>) -> RankBounds {
     use PermissionRank::*;
     match (harness, mode) {
         ("omp" | "pi", _) => RankBounds::exact(FullAccess),
-        ("claude-code" | "codex" | "opencode", None) => RankBounds::between(Ask, Unranked),
         (_, Some(mode)) => offered_mode_rank(harness, mode)
             .map_or(RankBounds::between(ReadOnly, Unranked), RankBounds::exact),
         (_, None) => RankBounds::between(ReadOnly, Unranked),
@@ -209,13 +208,13 @@ mod tests {
     fn rank_table_places_each_mode_on_one_axis() {
         let table = [
             ("claude-code", "plan", ReadOnly),
-            ("claude-code", "dontAsk", ReadOnly),
+            ("claude-code", "dontAsk", Ask),
             ("claude-code", "default", Ask),
             ("claude-code", "acceptEdits", AcceptEdits),
             ("claude-code", "auto", Auto),
             ("claude-code", "bypassPermissions", FullAccess),
             ("codex", "read-only", ReadOnly),
-            ("codex", "ask", Ask),
+            ("codex", "ask", AcceptEdits),
             ("codex", "auto", Auto),
             ("codex", "full-access", FullAccess),
             ("opencode", "plan", ReadOnly),
@@ -236,11 +235,11 @@ mod tests {
     }
 
     #[test]
-    fn harness_default_on_moded_harnesses_is_at_least_ask_and_could_be_anything() {
+    fn harness_default_comes_from_user_config_so_it_could_be_read_only_or_anything() {
         for harness in ["claude-code", "codex", "opencode"] {
             assert_eq!(
                 permission_bounds(harness, None),
-                RankBounds::between(Ask, Unranked),
+                RankBounds::between(ReadOnly, Unranked),
                 "{harness}"
             );
         }
@@ -299,7 +298,9 @@ mod tests {
                 "bypassPermissions",
             ),
             (("codex", Some("ask")), "opencode", "build"),
-            (("codex", None), "claude-code", "default"),
+            (("codex", None), "claude-code", "plan"),
+            (("claude-code", Some("default")), "codex", "read-only"),
+            (("claude-code", Some("plan")), "claude-code", "plan"),
             (("opencode", Some("plan")), "codex", "read-only"),
             (("omp", None), "claude-code", "bypassPermissions"),
             (("claude-code", Some("unknown-mode")), "codex", "read-only"),
@@ -316,11 +317,11 @@ mod tests {
     fn inherit_between_equally_ranked_modes_takes_the_first_offered() {
         assert_eq!(
             resolve(
-                ("codex", Some("read-only")),
+                ("opencode", Some("build")),
                 "claude-code",
                 ChildPermission::Inherit
             ),
-            Ok(Some("plan".to_owned()))
+            Ok(Some("default".to_owned()))
         );
     }
 
@@ -384,24 +385,35 @@ mod tests {
     fn explicit_mode_broader_than_the_parent_floor_is_refused() {
         assert_eq!(
             resolve(
-                ("codex", Some("ask")),
-                "claude-code",
-                ChildPermission::Mode("acceptEdits")
+                ("claude-code", Some("default")),
+                "codex",
+                ChildPermission::Mode("ask")
             ),
             Err(PermissionRefusal::Broader {
-                mode: "acceptEdits".into(),
+                mode: "ask".into(),
                 parent: Ask
+            })
+        );
+        assert_eq!(
+            resolve(
+                ("claude-code", Some("plan")),
+                "claude-code",
+                ChildPermission::Mode("dontAsk")
+            ),
+            Err(PermissionRefusal::Broader {
+                mode: "dontAsk".into(),
+                parent: ReadOnly
             })
         );
         assert_eq!(
             resolve(
                 ("claude-code", None),
                 "claude-code",
-                ChildPermission::Mode("auto")
+                ChildPermission::Mode("default")
             ),
             Err(PermissionRefusal::Broader {
-                mode: "auto".into(),
-                parent: Ask
+                mode: "default".into(),
+                parent: ReadOnly
             })
         );
         assert_eq!(
@@ -421,13 +433,10 @@ mod tests {
     fn explicit_mode_within_the_parent_floor_is_kept() {
         for (parent, child, mode) in [
             (("claude-code", Some("auto")), "codex", "auto"),
-            (("claude-code", None), "claude-code", "default"),
+            (("claude-code", None), "claude-code", "plan"),
             (("codex", Some("ask")), "opencode", "plan"),
-            (
-                ("claude-code", Some("unknown-mode")),
-                "claude-code",
-                "dontAsk",
-            ),
+            (("codex", Some("ask")), "claude-code", "acceptEdits"),
+            (("claude-code", Some("unknown-mode")), "claude-code", "plan"),
         ] {
             assert_eq!(
                 resolve(parent, child, ChildPermission::Mode(mode)),
