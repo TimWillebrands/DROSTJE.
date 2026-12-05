@@ -17,6 +17,8 @@ const RUNTIME_STOPPED: &str = "Runtime stopped before the turn reported an end";
 const FAILED_WITHOUT_REASON: &str = "The harness reported a failed turn without a reason";
 const ENDED_WITHOUT_OUTCOME: &str = "The harness ended the turn without reporting how it ended";
 const MAX_START_FAILURE_CHARS: usize = 2000;
+const SPAWN_CANCELLED_BY_PARENT_STOP: &str =
+    "The parent was interrupted before the Subagent's worktree was ready; nothing was started";
 const NEEDS_AUTOMATIC_DELIVERY: &str = "Join the Space network and allow automatic delivery before starting Subagents; their reports arrive as network messages";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,8 +239,35 @@ pub(super) struct ChildPlan {
     harness: String,
     model: Option<ModelKey>,
     effort: Option<String>,
+    requested: RequestedPermission,
     permission: Option<String>,
     prompt: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RequestedPermission {
+    Inherit,
+    Mode(String),
+}
+
+impl RequestedPermission {
+    fn resolve_under(
+        &self,
+        parent: &Thread,
+        harness: &str,
+    ) -> std::result::Result<Option<String>, String> {
+        let requested = match self {
+            Self::Inherit => ChildPermission::Inherit,
+            Self::Mode(mode) => ChildPermission::Mode(mode),
+        };
+        resolve_child_permission(
+            &parent.harness,
+            parent.permission_mode.as_deref(),
+            harness,
+            requested,
+        )
+        .map_err(|refusal| refusal.to_string())
+    }
 }
 
 pub(super) struct PendingSpawn {
@@ -420,6 +449,30 @@ impl AppState {
     pub(super) fn stop_running_subagents(&mut self, parent: ThreadId) {
         for child in self.running_subagents(parent) {
             self.stop_subagent(child);
+        }
+        self.cancel_worktree_spawns(parent);
+    }
+
+    fn cancel_worktree_spawns(&mut self, parent: ThreadId) {
+        let mut moved_on = Vec::new();
+        for (project, queue) in &mut self.subagents.worktree_spawns {
+            let in_progress = queue.front().is_some_and(|front| front.parent == parent);
+            let (cancelled, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(queue)
+                .into_iter()
+                .partition(|pending| pending.parent == parent);
+            *queue = kept;
+            for waiter in cancelled.into_iter().flat_map(|pending| pending.waiters) {
+                let _ = waiter.send(Err(SPAWN_CANCELLED_BY_PARENT_STOP.into()));
+            }
+            if in_progress && !queue.is_empty() {
+                moved_on.push(*project);
+            }
+        }
+        self.subagents
+            .worktree_spawns
+            .retain(|_, queue| !queue.is_empty());
+        for project in moved_on {
+            self.start_worktree_spawn(project);
         }
     }
 
@@ -758,16 +811,10 @@ impl AppState {
             ));
         }
         let requested = match spawn.permission.as_deref().map(str::trim) {
-            None | Some("") | Some("inherit") => ChildPermission::Inherit,
-            Some(mode) => ChildPermission::Mode(mode),
+            None | Some("") | Some("inherit") => RequestedPermission::Inherit,
+            Some(mode) => RequestedPermission::Mode(mode.to_owned()),
         };
-        let permission = resolve_child_permission(
-            &parent.harness,
-            parent.permission_mode.as_deref(),
-            &harness,
-            requested,
-        )
-        .map_err(|refusal| refusal.to_string())?;
+        let permission = requested.resolve_under(parent, &harness)?;
         let title = spawn
             .title
             .as_deref()
@@ -789,6 +836,7 @@ impl AppState {
             harness,
             model: spawn.model.clone(),
             effort,
+            requested,
             permission,
             prompt: spawn.prompt.clone(),
         })
@@ -980,11 +1028,17 @@ impl AppState {
                 }
             }
             Ok(worktree) => {
+                let PendingSpawn {
+                    parent,
+                    mut plan,
+                    waiters,
+                    ..
+                } = pending;
                 let parent = self
                     .snapshot
                     .threads
                     .iter()
-                    .find(|thread| thread.id == pending.parent)
+                    .find(|thread| thread.id == parent)
                     .cloned();
                 let blocked = match &parent {
                     _ if self.shutting_down => Some("Application is shutting down".to_owned()),
@@ -992,7 +1046,15 @@ impl AppState {
                         Some("Storage is read-only; the Subagent was not started".to_owned())
                     }
                     None => Some("Parent Conversation no longer exists".to_owned()),
-                    Some(parent) => self.subagent_parent_reason(parent),
+                    Some(parent) => self.subagent_parent_reason(parent).or_else(|| {
+                        match plan.requested.resolve_under(parent, &plan.harness) {
+                            Ok(permission) => {
+                                plan.permission = permission;
+                                None
+                            }
+                            Err(refusal) => Some(refusal),
+                        }
+                    }),
                 };
                 match (blocked, parent) {
                     (None, Some(parent)) => {
@@ -1002,13 +1064,13 @@ impl AppState {
                             .insert(id, Some(worktree.branch.clone()));
                         self.save_worktree(worktree);
                         self.relist_branches(project);
-                        self.create_subagent(&parent, pending.plan, Some(id), pending.waiters);
+                        self.create_subagent(&parent, plan, Some(id), waiters);
                     }
                     (blocked, _) => {
                         self.discard_created_worktree(&worktree);
                         let error = blocked
                             .unwrap_or_else(|| "Parent Conversation no longer exists".into());
-                        for waiter in pending.waiters {
+                        for waiter in waiters {
                             let _ = waiter.send(Err(error.clone()));
                         }
                     }

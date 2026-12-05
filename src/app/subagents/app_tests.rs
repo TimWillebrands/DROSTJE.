@@ -1516,3 +1516,123 @@ fn a_subagent_whose_runtime_cannot_start_reports_failed_once(cx: &mut TestAppCon
         "nothing is reported after a restart"
     );
 }
+
+fn hold_worktree_creation(f: &Fixture, cx: &mut TestAppContext) -> smol::lock::MutexGuardArc<()> {
+    let gate = f.state.update(cx, |state, _| {
+        state.worktree_gates.entry(f.project).or_default().clone()
+    });
+    gate.lock_arc_blocking()
+}
+
+fn set_permission(f: &Fixture, cx: &mut TestAppContext, id: ThreadId, mode: Option<&str>) {
+    f.state.update(cx, |state, _| {
+        let mut thread = state
+            .snapshot
+            .threads
+            .iter()
+            .find(|thread| thread.id == id)
+            .cloned()
+            .unwrap();
+        thread.permission_mode = mode.map(str::to_owned);
+        state.save_thread(thread);
+    });
+}
+
+#[gpui_kit::test]
+fn a_worktree_spawn_takes_the_parent_permission_it_has_when_its_checkout_is_ready(
+    cx: &mut TestAppContext,
+) {
+    let f = open(cx);
+    let parent = parent(&f, cx, "claude-code", Some("acceptEdits"));
+    let spawn_in_worktree = |request_id: &str, permission: &str| {
+        json!({"action": "spawn", "prompt": "Isolated", "request_id": request_id,
+            "isolation": "worktree", "permission": permission})
+    };
+    let creating = hold_worktree_creation(&f, cx);
+    let explicit = begin(
+        &f,
+        cx,
+        parent.id,
+        parent.token,
+        spawn_in_worktree("explicit", "acceptEdits"),
+    );
+    let inherited = begin(
+        &f,
+        cx,
+        parent.id,
+        parent.token,
+        spawn_in_worktree("inherited", "inherit"),
+    );
+    set_permission(&f, cx, parent.id, Some("plan"));
+    let threads = thread_count(&f, cx);
+    drop(creating);
+
+    let explicit = wait(cx, "the explicit spawn reply", |_| explicit.try_recv().ok());
+    assert!(
+        explicit
+            .as_ref()
+            .unwrap_err()
+            .contains("allows more than the parent's Read only permissions"),
+        "{explicit:?}"
+    );
+    let inherited = wait(cx, "the inherited spawn reply", |_| {
+        inherited.try_recv().ok()
+    });
+    assert_eq!(inherited.as_ref().unwrap()["permission"], json!("plan"));
+    let child = thread(&f, cx, child_of(&inherited));
+    assert_eq!(child.permission_mode.as_deref(), Some("plan"));
+    assert_eq!(
+        thread_count(&f, cx),
+        threads + 1,
+        "only the spawn still within the parent's permission became a Thread"
+    );
+}
+
+#[gpui_kit::test]
+fn interrupting_a_parent_cancels_the_worktree_spawns_still_waiting_for_a_checkout(
+    cx: &mut TestAppContext,
+) {
+    let f = open(cx);
+    let parent = parent(&f, cx, "omp", None);
+    let spawn_in_worktree = |request_id: &str| json!({"action": "spawn", "prompt": "Isolated", "request_id": request_id, "isolation": "worktree"});
+    let creating = hold_worktree_creation(&f, cx);
+    let first = begin(&f, cx, parent.id, parent.token, spawn_in_worktree("one"));
+    let second = begin(&f, cx, parent.id, parent.token, spawn_in_worktree("two"));
+    let threads = thread_count(&f, cx);
+    f.state.update(cx, |state, _| {
+        state.active_threads.insert(parent.id);
+        state.interrupt(parent.id);
+        state.active_threads.remove(&parent.id);
+        assert!(
+            state.subagents.pending(parent.id).next().is_none(),
+            "nothing waits for a checkout after the parent was interrupted"
+        );
+    });
+    for response in [first, second] {
+        let reply = wait(cx, "a cancelled spawn reply", |_| response.try_recv().ok());
+        assert!(
+            reply
+                .as_ref()
+                .unwrap_err()
+                .contains("parent was interrupted"),
+            "{reply:?}"
+        );
+    }
+    drop(creating);
+    let after = begin(&f, cx, parent.id, parent.token, spawn_in_worktree("after"));
+    let after = wait(cx, "a later spawn reply", |_| after.try_recv().ok());
+    assert!(after.is_ok(), "the project's queue still moves: {after:?}");
+    assert_eq!(thread_count(&f, cx), threads + 1);
+    let worktrees = f.state.read_with(cx, |state, _| {
+        state
+            .snapshot
+            .worktrees
+            .iter()
+            .filter(|worktree| worktree.is_live())
+            .count()
+    });
+    assert_eq!(
+        worktrees, 1,
+        "a checkout made for a cancelled spawn is discarded"
+    );
+}

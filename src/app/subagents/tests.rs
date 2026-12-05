@@ -40,6 +40,7 @@ fn plan() -> ChildPlan {
         harness: "codex".into(),
         model: None,
         effort: None,
+        requested: RequestedPermission::Mode("ask".into()),
         permission: Some("ask".into()),
         prompt: "Review the parser".into(),
     }
