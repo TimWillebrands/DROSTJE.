@@ -288,9 +288,9 @@ fn subagents_render_every_state_and_enter_opens_the_selected_child(cx: &mut Test
                 .map(|row| row.thread)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(Section::Running), [running, queued]);
-        assert_eq!(ids(Section::Earlier).len(), 4);
-        for id in [completed, failed, stopped, unknown] {
+        assert_eq!(ids(Section::Running), [running]);
+        assert_eq!(ids(Section::Earlier).len(), 5);
+        for id in [queued, completed, failed, stopped, unknown] {
             assert!(ids(Section::Earlier).contains(&id));
         }
         assert_eq!(list.running_count(), 1);
@@ -343,10 +343,11 @@ fn subagents_render_every_state_and_enter_opens_the_selected_child(cx: &mut Test
     keys(cx, &f, "g g");
     assert_eq!(selected_row(cx, &f), Some(running));
     keys(cx, &f, "j");
-    assert_eq!(selected_row(cx, &f), Some(queued));
+    let first_earlier = selected_row(cx, &f).unwrap();
+    assert!([queued, completed, failed, stopped, unknown].contains(&first_earlier));
     keys(cx, &f, "shift-g");
     let last = selected_row(cx, &f).unwrap();
-    assert!([completed, failed, stopped, unknown].contains(&last));
+    assert!([queued, completed, failed, stopped, unknown].contains(&last));
     keys(cx, &f, "k");
     assert_ne!(selected_row(cx, &f), Some(last));
     keys(cx, &f, "g g j k");

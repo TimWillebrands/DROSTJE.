@@ -23,10 +23,12 @@ impl Section {
 
     pub fn of(status: RowStatus) -> Self {
         match status {
-            RowStatus::Starting | RowStatus::Running | RowStatus::Queued => Self::Running,
-            RowStatus::Completed | RowStatus::Stopped | RowStatus::Failed | RowStatus::Unknown => {
-                Self::Earlier
-            }
+            RowStatus::Starting | RowStatus::Running => Self::Running,
+            RowStatus::Queued
+            | RowStatus::Completed
+            | RowStatus::Stopped
+            | RowStatus::Failed
+            | RowStatus::Unknown => Self::Earlier,
         }
     }
 

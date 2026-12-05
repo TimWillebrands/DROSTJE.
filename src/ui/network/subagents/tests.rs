@@ -59,14 +59,14 @@ fn rows_split_into_running_and_earlier_with_the_latest_settled_first() {
         settled(6, RowStatus::Stopped, "2026-12-04T10:07:00Z"),
         row(7, RowStatus::Starting),
     ]);
-    assert_eq!(ids(list.section(Section::Running)), [2, 4, 7]);
+    assert_eq!(ids(list.section(Section::Running)), [2, 7]);
     assert_eq!(
         ids(list.section(Section::Earlier)),
-        [3, 6, 1, 5],
-        "settled newest first; without a settle time after them, newest spawn first"
+        [3, 6, 1, 5, 4],
+        "settled newest first; without a settle time after them, newest spawn first; a Queued prompt is not running"
     );
     assert_eq!(list.len(), 7);
-    assert_eq!(list.running_count(), 2, "Queued is waiting, not running");
+    assert_eq!(list.running_count(), 2);
     assert_eq!(Section::Running.label(), "Running");
     assert_eq!(Section::Earlier.label(), "Earlier");
 }
