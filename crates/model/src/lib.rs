@@ -264,7 +264,7 @@ pub enum SubagentOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentTurn {
-    pub request_id: Uuid,
+    pub id: Uuid,
     pub started_at: String,
     #[serde(default)]
     pub settled_at: Option<String>,
@@ -457,7 +457,7 @@ mod tests {
         for outcome in outcomes {
             thread.subagent = Some(super::SubagentLink {
                 turn: Some(super::SubagentTurn {
-                    request_id: Uuid::new_v4(),
+                    id: Uuid::new_v4(),
                     started_at: "2026-12-04T10:00:00Z".into(),
                     settled_at: outcome.map(|_| "2026-12-04T10:05:00Z".into()),
                     outcome,

@@ -134,7 +134,7 @@ fn spawn(cx: &mut TestAppContext, f: &Fixture, title: &str, child: Child) -> Thr
         thread.effort = Some("high".into());
         let started = crate::platform::timestamp_before(Duration::from_secs(75));
         let turn = |outcome: Option<SubagentOutcome>| SubagentTurn {
-            request_id: Uuid::new_v4(),
+            id: Uuid::new_v4(),
             started_at: started.clone(),
             settled_at: outcome.map(|_| crate::platform::timestamp_before(Duration::from_secs(5))),
             outcome,

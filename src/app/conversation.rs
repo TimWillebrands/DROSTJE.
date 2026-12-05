@@ -574,7 +574,7 @@ impl AppState {
         self.authorize_network_user_turn(id);
         if let Some(link) = &mut thread.subagent {
             link.turn = Some(SubagentTurn {
-                request_id,
+                id: request_id,
                 started_at: platform::now(),
                 settled_at: None,
                 outcome: None,

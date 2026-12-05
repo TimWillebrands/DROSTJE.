@@ -52,7 +52,7 @@ fn child() -> Thread {
 
 fn turn(outcome: Option<SubagentOutcome>) -> SubagentTurn {
     SubagentTurn {
-        request_id: Uuid::from_u128(20),
+        id: Uuid::from_u128(20),
         started_at: "2026-12-04T10:00:00Z".into(),
         settled_at: outcome.map(|_| "2026-12-04T10:05:00Z".into()),
         outcome,
@@ -257,7 +257,7 @@ fn every_turn_outcome_maps_to_its_own_subagent_outcome_and_report() {
 #[test]
 fn a_failed_start_is_a_settled_failed_turn_with_a_bounded_reason() {
     let (turn, record) = failed_start();
-    assert_eq!(record.request_id, turn);
+    assert_eq!(record.id, turn);
     assert_eq!(record.outcome, Some(SubagentOutcome::Failed));
     assert_eq!(
         record.settled_at.as_deref(),

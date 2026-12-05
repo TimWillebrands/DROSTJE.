@@ -169,7 +169,7 @@ pub(super) fn failed_start() -> (Uuid, SubagentTurn) {
     (
         turn,
         SubagentTurn {
-            request_id: turn,
+            id: turn,
             started_at: now.clone(),
             settled_at: Some(now),
             outcome: Some(SubagentOutcome::Failed),
@@ -191,7 +191,7 @@ pub(super) fn record_settled_turn(
         .subagent
         .as_mut()
         .and_then(|link| link.turn.as_mut())
-        .filter(|open| open.request_id == turn && open.outcome.is_none())
+        .filter(|open| open.id == turn && open.outcome.is_none())
     else {
         return false;
     };
@@ -1091,7 +1091,7 @@ impl AppState {
         };
         if let Some(link) = &mut thread.subagent {
             link.turn = Some(SubagentTurn {
-                request_id: turn,
+                id: turn,
                 started_at: platform::now(),
                 settled_at: None,
                 outcome: None,

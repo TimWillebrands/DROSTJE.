@@ -747,7 +747,7 @@ fn the_first_prompt_dispatches_after_the_runtime_is_saved_and_its_end_is_reporte
     assert!(running.queued.is_empty(), "the queued prompt was sent");
     assert_eq!(running.submission.as_ref().unwrap()["text"], "Find the bug");
     let turn = running.subagent.unwrap().turn.unwrap();
-    assert_eq!((turn.request_id, turn.outcome), (request_id, None));
+    assert_eq!((turn.id, turn.outcome), (request_id, None));
     assert_eq!(status_of(&f, cx, parent.id, child), RowStatus::Running);
     drain(&f);
 
@@ -1008,7 +1008,7 @@ fn a_parent_stop_before_the_turn_starts(
     );
     let recorded = thread(&f, cx, child).subagent.unwrap().turn.unwrap();
     assert_eq!(
-        (recorded.request_id, recorded.outcome),
+        (recorded.id, recorded.outcome),
         (attempt, Some(SubagentOutcome::Stopped))
     );
 }
@@ -1437,7 +1437,7 @@ fn a_subagent_whose_runtime_cannot_start_reports_failed_once(cx: &mut TestAppCon
     assert!(!report.truncated);
     assert_eq!(body, network_subagents::EMPTY_REPORT_BODY);
     let recorded = thread(&f, cx, child).subagent.unwrap().turn.unwrap();
-    assert_eq!(recorded.request_id, report.turn);
+    assert_eq!(recorded.id, report.turn);
     assert_eq!(recorded.outcome, Some(SubagentOutcome::Failed));
     assert!(recorded.settled_at.is_some());
     assert_eq!(status_of(&f, cx, parent.id, child), RowStatus::Failed);

@@ -277,7 +277,7 @@ fn subagent_links_round_trip_without_a_turn_and_with_each_outcome() {
             let mut child = subagent(&parent, &format!("child-{index}"));
             store.save_thread(child.clone()).await.unwrap();
             child.subagent.as_mut().unwrap().turn = Some(SubagentTurn {
-                request_id: Uuid::new_v4(),
+                id: Uuid::new_v4(),
                 started_at: "2026-12-04T10:00:00Z".into(),
                 settled_at: outcome.map(|_| "2026-12-04T10:05:00Z".into()),
                 outcome,
@@ -354,7 +354,7 @@ fn subagent_lineage_is_refused_when_it_points_elsewhere_or_changes() {
         }
         let mut settled = child.clone();
         settled.subagent.as_mut().unwrap().turn = Some(SubagentTurn {
-            request_id: Uuid::new_v4(),
+            id: Uuid::new_v4(),
             started_at: "2026-12-04T10:00:00Z".into(),
             settled_at: Some("2026-12-04T10:01:00Z".into()),
             outcome: Some(SubagentOutcome::Completed),
