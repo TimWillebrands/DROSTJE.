@@ -10,6 +10,7 @@ mod spend;
 mod stdio;
 pub use commands::{CommandCatalog, CommandSource, SlashCommand, invocation};
 use drostje_model::{ImageAttachment, ModelKey};
+pub use drostje_model::{SubagentReport, SubagentReportOutcome};
 pub use permission::{
     ChildPermission, PermissionRank, PermissionRefusal, RankBounds, permission_bounds,
     resolve_child_permission,
@@ -109,22 +110,6 @@ pub struct PeerMessage {
     pub expect_reply: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<SubagentReport>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentReport {
-    pub turn: Uuid,
-    pub outcome: SubagentReportOutcome,
-    pub truncated: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum SubagentReportOutcome {
-    Completed,
-    Stopped,
-    Failed { reason: String },
-    Unknown { reason: String },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

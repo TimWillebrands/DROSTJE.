@@ -1383,7 +1383,7 @@ impl AppState {
                 if let Some(request_id) = request_id {
                     subagent_settled = Some((
                         request_id,
-                        crate::network::subagents::ReportOutcome::Failed {
+                        crate::model::SubagentReportOutcome::Failed {
                             reason: message.clone(),
                         },
                     ));

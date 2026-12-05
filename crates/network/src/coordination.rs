@@ -63,7 +63,7 @@ pub(super) struct MessageOptions {
     pub(super) reply_to: Option<Uuid>,
     pub(super) exchange: Option<Uuid>,
     pub(super) expect_reply: bool,
-    pub(super) report: Option<Report>,
+    pub(super) report: Option<SubagentReport>,
 }
 
 impl MessageOptions {

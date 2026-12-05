@@ -327,7 +327,7 @@ fn joined(requests: &[Request]) -> Vec<ThreadId> {
         .collect()
 }
 
-fn reports(requests: Vec<Request>) -> Vec<(ThreadId, ThreadId, Report, String)> {
+fn reports(requests: Vec<Request>) -> Vec<(ThreadId, ThreadId, SubagentReport, String)> {
     requests
         .into_iter()
         .filter_map(|request| match request {
@@ -764,9 +764,9 @@ fn the_first_prompt_dispatches_after_the_runtime_is_saved_and_its_end_is_reporte
     assert_eq!((from, to), (child, parent.id));
     assert_eq!(
         report,
-        Report {
+        SubagentReport {
             turn: request_id,
-            outcome: ReportOutcome::Completed,
+            outcome: SubagentReportOutcome::Completed,
             truncated: false,
         }
     );
@@ -854,7 +854,7 @@ fn a_user_stop_reports_stopped_and_a_parent_stop_reports_nothing(cx: &mut TestAp
     settle(&f, cx, by_user, turn, TurnOutcome::Interrupted);
     let sent = reports(drain(&f));
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].2.outcome, ReportOutcome::Stopped);
+    assert_eq!(sent[0].2.outcome, SubagentReportOutcome::Stopped);
     let recorded = thread(&f, cx, by_user).subagent.unwrap().turn.unwrap();
     assert_eq!(recorded.outcome, Some(SubagentOutcome::Stopped));
 
@@ -1124,7 +1124,7 @@ fn stopping_a_parent_stops_its_subagents_and_archiving_waits_for_them(cx: &mut T
         1,
         "the user stopped the parent, so the child reports"
     );
-    assert_eq!(sent[0].2.outcome, ReportOutcome::Stopped);
+    assert_eq!(sent[0].2.outcome, SubagentReportOutcome::Stopped);
     f.state.update(cx, |state, _| {
         state.active_threads.remove(&parent.id);
         assert!(state.running_subagents(parent.id).is_empty());
@@ -1172,9 +1172,9 @@ fn a_runtime_that_stops_mid_turn_reports_unknown(cx: &mut TestAppContext) {
     assert_eq!(sent.len(), 1);
     assert_eq!(
         sent[0].2,
-        Report {
+        SubagentReport {
             turn,
-            outcome: ReportOutcome::Unknown {
+            outcome: SubagentReportOutcome::Unknown {
                 reason: "Runtime stopped before the turn reported an end".into()
             },
             truncated: false,
@@ -1420,7 +1420,7 @@ fn a_subagent_whose_runtime_cannot_start_reports_failed_once(cx: &mut TestAppCon
     assert_eq!(sent.len(), 1);
     let (from, to, report, body) = sent.pop().unwrap();
     assert_eq!((from, to), (child, parent.id));
-    let ReportOutcome::Failed { reason } = &report.outcome else {
+    let SubagentReportOutcome::Failed { reason } = &report.outcome else {
         panic!(
             "a child that cannot start is failed, got {:?}",
             report.outcome
@@ -1481,7 +1481,7 @@ fn a_subagent_whose_runtime_cannot_start_reports_failed_once(cx: &mut TestAppCon
     );
     assert!(matches!(
         &sent[0].2.outcome,
-        ReportOutcome::Failed { reason } if reason.starts_with("The Subagent's runtime could not start")
+        SubagentReportOutcome::Failed { reason } if reason.starts_with("The Subagent's runtime could not start")
     ));
     assert_eq!(status_of(&f, cx, parent.id, starting.id), RowStatus::Failed);
 

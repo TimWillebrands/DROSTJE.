@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use drostje_model::SubagentReport;
 use drostje_store::Store;
-use subagents::Report;
 
 pub const SETTING: &str = "space_network";
 pub const MAX_BODY_BYTES: usize = 8192;
@@ -104,7 +104,7 @@ pub struct NetworkMessage {
     #[serde(default)]
     pub expect_reply: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub report: Option<Report>,
+    pub report: Option<SubagentReport>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,7 +212,7 @@ enum Command {
     Call(Uuid, Action, Reply<Value>),
     Claim(Uuid, Reply<Option<DeliveryBatch>>),
     Finish(Uuid, DeliveryOutcome, Reply<()>),
-    Report(Uuid, Uuid, Report, String, Reply<Uuid>),
+    Report(Uuid, Uuid, SubagentReport, String, Reply<Uuid>),
 }
 
 impl Network {
@@ -310,7 +310,7 @@ impl Network {
         &self,
         child: Uuid,
         parent: Uuid,
-        report: Report,
+        report: SubagentReport,
         body: String,
     ) -> Result<Uuid> {
         self.request(|reply| Command::Report(child, parent, report, body, reply))
@@ -816,12 +816,12 @@ impl Actor {
         &mut self,
         child: Uuid,
         parent: Uuid,
-        report: Report,
+        report: SubagentReport,
         body: String,
     ) -> Result<Uuid> {
         self.healthy()?;
-        let report = Report {
-            outcome: report.outcome.with_reason_within(MAX_CONTEXT_BYTES),
+        let report = SubagentReport {
+            outcome: subagents::with_reason_within(report.outcome, MAX_CONTEXT_BYTES),
             ..report
         };
         validate_report(&report)?;
@@ -1140,7 +1140,7 @@ fn validate_body(body: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_report(report: &Report) -> Result<()> {
+fn validate_report(report: &SubagentReport) -> Result<()> {
     ensure!(
         report
             .outcome

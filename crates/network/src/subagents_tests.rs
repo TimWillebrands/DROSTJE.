@@ -1,7 +1,7 @@
-fn completed() -> Report {
-    Report {
+fn completed() -> SubagentReport {
+    SubagentReport {
         turn: Uuid::new_v4(),
-        outcome: subagents::ReportOutcome::Completed,
+        outcome: subagents::SubagentReportOutcome::Completed,
         truncated: false,
     }
 }
@@ -30,9 +30,9 @@ fn a_report_is_queued_for_the_parent_and_claimed_like_a_normal_message() {
         let child = peer(parent.space, "Child");
         parent.status = "Working".into();
         fixture.join(&[parent.clone(), child.clone()]).await;
-        let report = Report {
+        let report = SubagentReport {
             turn: Uuid::new_v4(),
-            outcome: subagents::ReportOutcome::Failed {
+            outcome: subagents::SubagentReportOutcome::Failed {
                 reason: "Exit 1".into(),
             },
             truncated: true,
@@ -303,8 +303,8 @@ fn saved_snapshots_without_report_fields_still_load() {
         assert_eq!(loaded.messages[0].id, id);
         assert_eq!(loaded.messages[0].report, None);
         let mut oversized = NetworkSnapshot::clone(&loaded);
-        oversized.messages[0].report = Some(Report {
-            outcome: subagents::ReportOutcome::Failed {
+        oversized.messages[0].report = Some(SubagentReport {
+            outcome: subagents::SubagentReportOutcome::Failed {
                 reason: "x".repeat(MAX_CONTEXT_BYTES + 1),
             },
             ..completed()
@@ -341,14 +341,14 @@ fn a_report_with_an_overlong_reason_is_delivered_with_the_reason_cut_on_a_char_b
         fixture.join(&[child.clone(), parent.clone()]).await;
         let reason = "界".repeat(MAX_CONTEXT_BYTES);
         for outcome in [
-            subagents::ReportOutcome::Failed {
+            subagents::SubagentReportOutcome::Failed {
                 reason: reason.clone(),
             },
-            subagents::ReportOutcome::Unknown {
+            subagents::SubagentReportOutcome::Unknown {
                 reason: reason.clone(),
             },
         ] {
-            let report = subagents::Report {
+            let report = SubagentReport {
                 turn: Uuid::new_v4(),
                 outcome,
                 truncated: false,

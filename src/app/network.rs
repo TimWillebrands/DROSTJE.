@@ -1,7 +1,7 @@
 use super::*;
 use crate::network::{
     Action, DeliveryBatch, DeliveryOutcome, DeliveryState, Network, NetworkMessage,
-    NetworkSnapshot, Peer, subagents,
+    NetworkSnapshot, Peer,
 };
 
 #[derive(Default)]
@@ -111,7 +111,7 @@ pub(super) enum Request {
         peers: Vec<Peer>,
         child: ThreadId,
         parent: ThreadId,
-        report: subagents::Report,
+        report: crate::model::SubagentReport,
         body: String,
     },
 }
@@ -880,7 +880,7 @@ impl AppState {
         &mut self,
         child: ThreadId,
         parent: ThreadId,
-        report: subagents::Report,
+        report: crate::model::SubagentReport,
         body: String,
     ) {
         let request = Request::Report {
@@ -1281,24 +1281,7 @@ fn peer_message(message: NetworkMessage) -> harness::PeerMessage {
         reply_to: message.reply_to,
         expect_reply: message.expect_reply,
         origin: harness::ContextOrigin::Peer,
-        report: message.report.map(subagent_report),
-    }
-}
-
-fn subagent_report(report: subagents::Report) -> harness::SubagentReport {
-    harness::SubagentReport {
-        turn: report.turn,
-        outcome: match report.outcome {
-            subagents::ReportOutcome::Completed => harness::SubagentReportOutcome::Completed,
-            subagents::ReportOutcome::Stopped => harness::SubagentReportOutcome::Stopped,
-            subagents::ReportOutcome::Failed { reason } => {
-                harness::SubagentReportOutcome::Failed { reason }
-            }
-            subagents::ReportOutcome::Unknown { reason } => {
-                harness::SubagentReportOutcome::Unknown { reason }
-            }
-        },
-        truncated: report.truncated,
+        report: message.report,
     }
 }
 

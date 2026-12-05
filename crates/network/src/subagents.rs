@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::MAX_BODY_BYTES;
+pub use drostje_model::{SubagentReport, SubagentReportOutcome};
 
 pub const MAX_RUNNING: usize = 4;
 pub const MAX_REQUEST_ID_BYTES: usize = 128;
@@ -94,41 +95,18 @@ pub fn admit(
     Ok(Admission::New)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Report {
-    pub turn: Uuid,
-    pub outcome: ReportOutcome,
-    pub truncated: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ReportOutcome {
-    Completed,
-    Stopped,
-    Failed { reason: String },
-    Unknown { reason: String },
-}
-
-impl ReportOutcome {
-    pub fn reason(&self) -> Option<&str> {
-        match self {
-            Self::Completed | Self::Stopped => None,
-            Self::Failed { reason } | Self::Unknown { reason } => Some(reason),
-        }
-    }
-
-    pub(crate) fn with_reason_within(self, limit: usize) -> Self {
-        match self {
-            Self::Failed { reason } => Self::Failed {
-                reason: cut(&reason, limit).into(),
-            },
-            Self::Unknown { reason } => Self::Unknown {
-                reason: cut(&reason, limit).into(),
-            },
-            settled => settled,
-        }
+pub(crate) fn with_reason_within(
+    outcome: SubagentReportOutcome,
+    limit: usize,
+) -> SubagentReportOutcome {
+    match outcome {
+        SubagentReportOutcome::Failed { reason } => SubagentReportOutcome::Failed {
+            reason: cut(&reason, limit).into(),
+        },
+        SubagentReportOutcome::Unknown { reason } => SubagentReportOutcome::Unknown {
+            reason: cut(&reason, limit).into(),
+        },
+        settled => settled,
     }
 }
 
@@ -360,9 +338,9 @@ mod tests {
 
     #[test]
     fn report_outcomes_serialize_with_a_status_tag() {
-        let report = Report {
+        let report = SubagentReport {
             turn: Uuid::nil(),
-            outcome: ReportOutcome::Failed {
+            outcome: SubagentReportOutcome::Failed {
                 reason: "Exit 1".into(),
             },
             truncated: false,
@@ -376,17 +354,20 @@ mod tests {
             })
         );
         for (outcome, status) in [
-            (ReportOutcome::Completed, "completed"),
-            (ReportOutcome::Stopped, "stopped"),
+            (SubagentReportOutcome::Completed, "completed"),
+            (SubagentReportOutcome::Stopped, "stopped"),
         ] {
             assert_eq!(
                 serde_json::to_value(&outcome).unwrap(),
                 json!({"status": status})
             );
         }
-        assert!(serde_json::from_value::<ReportOutcome>(json!({"status": "interrupted"})).is_err());
         assert!(
-            serde_json::from_value::<Report>(json!({
+            serde_json::from_value::<SubagentReportOutcome>(json!({"status": "interrupted"}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<SubagentReport>(json!({
                 "turn": Uuid::nil(),
                 "outcome": {"status": "completed"},
                 "truncated": false,

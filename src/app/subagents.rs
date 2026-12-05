@@ -1,8 +1,7 @@
 use super::*;
 use crate::harness::{ChildPermission, permission_bounds, resolve_child_permission};
 use crate::network::subagents::{
-    self as network_subagents, Action, Admission, ChildRun, Isolation, MAX_RUNNING, Report,
-    ReportOutcome, Spawn,
+    self as network_subagents, Action, Admission, ChildRun, Isolation, MAX_RUNNING, Spawn,
 };
 
 pub(super) type ToolReply = std::sync::mpsc::Sender<std::result::Result<Value, String>>;
@@ -136,29 +135,29 @@ pub(super) fn row(
 pub(super) fn turn_outcome(
     outcome: &TurnOutcome,
     error: Option<&str>,
-) -> (SubagentOutcome, ReportOutcome) {
+) -> (SubagentOutcome, SubagentReportOutcome) {
     match outcome {
-        TurnOutcome::Completed => (SubagentOutcome::Completed, ReportOutcome::Completed),
-        TurnOutcome::Interrupted => (SubagentOutcome::Stopped, ReportOutcome::Stopped),
+        TurnOutcome::Completed => (SubagentOutcome::Completed, SubagentReportOutcome::Completed),
+        TurnOutcome::Interrupted => (SubagentOutcome::Stopped, SubagentReportOutcome::Stopped),
         TurnOutcome::Failed => (
             SubagentOutcome::Failed,
-            ReportOutcome::Failed {
+            SubagentReportOutcome::Failed {
                 reason: error.unwrap_or(FAILED_WITHOUT_REASON).to_owned(),
             },
         ),
         TurnOutcome::Unknown => (
             SubagentOutcome::Unknown,
-            ReportOutcome::Unknown {
+            SubagentReportOutcome::Unknown {
                 reason: ENDED_WITHOUT_OUTCOME.into(),
             },
         ),
     }
 }
 
-pub(super) fn runtime_stopped() -> (SubagentOutcome, ReportOutcome) {
+pub(super) fn runtime_stopped() -> (SubagentOutcome, SubagentReportOutcome) {
     (
         SubagentOutcome::Unknown,
-        ReportOutcome::Unknown {
+        SubagentReportOutcome::Unknown {
             reason: RUNTIME_STOPPED.into(),
         },
     )
@@ -1131,7 +1130,7 @@ impl AppState {
         self.report_subagent_turn(
             child,
             turn,
-            ReportOutcome::Failed {
+            SubagentReportOutcome::Failed {
                 reason: start_failure_reason(error),
             },
         );
@@ -1159,7 +1158,7 @@ impl AppState {
         &mut self,
         child: ThreadId,
         turn: Uuid,
-        outcome: ReportOutcome,
+        outcome: SubagentReportOutcome,
     ) {
         if self.subagents.settle(child, turn) != Settlement::Report {
             return;
@@ -1183,7 +1182,7 @@ impl AppState {
         self.send_subagent_report(
             child,
             parent,
-            Report {
+            SubagentReport {
                 turn,
                 outcome,
                 truncated,

@@ -220,34 +220,34 @@ fn a_row_names_the_worktree_it_was_given() {
 fn every_turn_outcome_maps_to_its_own_subagent_outcome_and_report() {
     assert_eq!(
         turn_outcome(&TurnOutcome::Completed, Some("ignored")),
-        (SubagentOutcome::Completed, ReportOutcome::Completed)
+        (SubagentOutcome::Completed, SubagentReportOutcome::Completed)
     );
     assert_eq!(
         turn_outcome(&TurnOutcome::Interrupted, None),
-        (SubagentOutcome::Stopped, ReportOutcome::Stopped)
+        (SubagentOutcome::Stopped, SubagentReportOutcome::Stopped)
     );
     assert_eq!(
         turn_outcome(&TurnOutcome::Failed, Some("Exit 1")),
         (
             SubagentOutcome::Failed,
-            ReportOutcome::Failed {
+            SubagentReportOutcome::Failed {
                 reason: "Exit 1".into()
             }
         )
     );
     assert!(matches!(
         turn_outcome(&TurnOutcome::Failed, None),
-        (SubagentOutcome::Failed, ReportOutcome::Failed { reason }) if !reason.is_empty()
+        (SubagentOutcome::Failed, SubagentReportOutcome::Failed { reason }) if !reason.is_empty()
     ));
     assert!(matches!(
         turn_outcome(&TurnOutcome::Unknown, Some("ignored")),
-        (SubagentOutcome::Unknown, ReportOutcome::Unknown { reason }) if !reason.is_empty()
+        (SubagentOutcome::Unknown, SubagentReportOutcome::Unknown { reason }) if !reason.is_empty()
     ));
     assert_eq!(
         runtime_stopped(),
         (
             SubagentOutcome::Unknown,
-            ReportOutcome::Unknown {
+            SubagentReportOutcome::Unknown {
                 reason: "Runtime stopped before the turn reported an end".into()
             }
         )

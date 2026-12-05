@@ -227,6 +227,32 @@ pub struct RemoteLocation {
     pub project: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubagentReport {
+    pub turn: Uuid,
+    pub outcome: SubagentReportOutcome,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SubagentReportOutcome {
+    Completed,
+    Stopped,
+    Failed { reason: String },
+    Unknown { reason: String },
+}
+
+impl SubagentReportOutcome {
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Completed | Self::Stopped => None,
+            Self::Failed { reason } | Self::Unknown { reason } => Some(reason),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentOutcome {
