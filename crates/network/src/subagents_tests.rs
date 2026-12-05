@@ -195,19 +195,6 @@ fn reports_need_both_threads_joined_in_one_space_but_no_live_child_token() {
                     .is_err()
             );
         }
-        let oversized = Report {
-            outcome: subagents::ReportOutcome::Unknown {
-                reason: "x".repeat(MAX_CONTEXT_BYTES + 1),
-            },
-            ..completed()
-        };
-        assert!(
-            fixture
-                .network
-                .report(child.thread, parent.thread, oversized, "Done".into())
-                .await
-                .is_err()
-        );
         assert!(
             fixture
                 .network
@@ -343,4 +330,46 @@ fn agent_network_actions_cannot_carry_a_report() {
             "{action} must be rejected"
         );
     }
+}
+
+#[test]
+fn a_report_with_an_overlong_reason_is_delivered_with_the_reason_cut_on_a_char_boundary() {
+    smol::block_on(async {
+        let fixture = Fixture::new();
+        let child = peer(Uuid::new_v4(), "Child");
+        let parent = peer(child.space, "Parent");
+        fixture.join(&[child.clone(), parent.clone()]).await;
+        let reason = "界".repeat(MAX_CONTEXT_BYTES);
+        for outcome in [
+            subagents::ReportOutcome::Failed {
+                reason: reason.clone(),
+            },
+            subagents::ReportOutcome::Unknown {
+                reason: reason.clone(),
+            },
+        ] {
+            let report = subagents::Report {
+                turn: Uuid::new_v4(),
+                outcome,
+                truncated: false,
+            };
+            let id = fixture
+                .network
+                .report(child.thread, parent.thread, report, "last words".into())
+                .await
+                .expect("an overlong reason still reaches the parent");
+            let saved = fixture.saved().await;
+            let delivered = saved
+                .messages
+                .iter()
+                .find(|message| message.id == id)
+                .and_then(|message| message.report.as_ref())
+                .and_then(|report| report.outcome.reason())
+                .expect("the delivered report keeps a reason")
+                .to_owned();
+            assert!(delivered.len() <= MAX_CONTEXT_BYTES);
+            assert!(reason.starts_with(&delivered));
+            assert!(delivered.len() > MAX_CONTEXT_BYTES - 4);
+        }
+    });
 }

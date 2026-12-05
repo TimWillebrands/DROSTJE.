@@ -118,6 +118,26 @@ impl ReportOutcome {
             Self::Failed { reason } | Self::Unknown { reason } => Some(reason),
         }
     }
+
+    pub(crate) fn with_reason_within(self, limit: usize) -> Self {
+        match self {
+            Self::Failed { reason } => Self::Failed {
+                reason: cut(&reason, limit).into(),
+            },
+            Self::Unknown { reason } => Self::Unknown {
+                reason: cut(&reason, limit).into(),
+            },
+            settled => settled,
+        }
+    }
+}
+
+fn cut(text: &str, limit: usize) -> &str {
+    let end = (0..=limit.min(text.len()))
+        .rev()
+        .find(|index| text.is_char_boundary(*index))
+        .unwrap_or(0);
+    &text[..end]
 }
 
 pub fn report_body(last_assistant: &str) -> (String, bool) {
@@ -128,11 +148,7 @@ pub fn report_body(last_assistant: &str) -> (String, bool) {
     if text.len() <= MAX_BODY_BYTES {
         return (text.into(), false);
     }
-    let end = (0..=MAX_BODY_BYTES)
-        .rev()
-        .find(|index| text.is_char_boundary(*index))
-        .unwrap_or(0);
-    (text[..end].trim_end().into(), true)
+    (cut(text, MAX_BODY_BYTES).trim_end().into(), true)
 }
 
 #[cfg(test)]

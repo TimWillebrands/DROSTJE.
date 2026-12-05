@@ -820,6 +820,10 @@ impl Actor {
         body: String,
     ) -> Result<Uuid> {
         self.healthy()?;
+        let report = Report {
+            outcome: report.outcome.with_reason_within(MAX_CONTEXT_BYTES),
+            ..report
+        };
         validate_report(&report)?;
         ensure!(child != parent, "A Subagent cannot report to itself");
         let sender = self
