@@ -1,6 +1,6 @@
 use crate::{
     app::{AppState, Bootstrap, SidebarTab},
-    harness::ModelChoice,
+    harness::{ConversationCommand, ModelChoice},
     model::{ModelKey, Project, ProjectDefaults, ThreadId, ThreadKind},
     store::Store,
     ui::{
@@ -21,7 +21,9 @@ struct Fixture {
     directory: PathBuf,
     window: AnyWindowHandle,
     state: Entity<AppState>,
+    workspace: Entity<Workspace>,
     thread: ThreadId,
+    commands: async_channel::Receiver<ConversationCommand>,
 }
 
 impl Drop for Fixture {
@@ -62,12 +64,15 @@ fn open(cx: &mut TestAppContext) -> Fixture {
             cx,
         )
     });
+    let mut workspace = None;
     let window = cx.add_window(|window, cx| {
         let view = cx.new(|cx| Workspace::new(state.clone(), window, cx));
+        workspace = Some(view.clone());
         let content = cx.new(|_| WorkspaceRoot::new(view));
         Root::new(content, window, cx)
     });
-    let thread = state.update(cx, |state, cx| {
+    let workspace = workspace.expect("the window builds its Workspace");
+    let (thread, commands) = state.update(cx, |state, cx| {
         state.select_project(project_id);
         state.new_thread(ThreadKind::Conversation).unwrap();
         let id = state.selected_thread.unwrap();
@@ -75,32 +80,38 @@ fn open(cx: &mut TestAppContext) -> Fixture {
         thread.title = "Release notes".into();
         thread.harness = "claude-code".into();
         state.save_thread(thread);
-        let _runtime = state.attach_test_runtime(id);
+        let commands = state.attach_test_runtime(id);
         let session = state.conversations.get_mut(&id).unwrap();
         session.models = ["claude-opus-4-5", "claude-sonnet-4-5"]
             .into_iter()
-            .map(|model| ModelChoice {
-                key: ModelKey {
-                    provider: "anthropic".into(),
-                    id: model.into(),
-                },
-                name: model.into(),
-                input: Vec::new(),
-                efforts: vec!["low".into(), "medium".into(), "high".into()],
-            })
+            .map(|model| choice("anthropic", model, model))
             .collect();
         state.show_thread_sidebar(id, SidebarTab::Agents);
         cx.notify();
-        id
+        (id, commands)
     });
     let fixture = Fixture {
         directory,
         window: window.into(),
         state,
+        workspace,
         thread,
+        commands,
     };
     frames(cx, &fixture);
     fixture
+}
+
+fn choice(provider: &str, id: &str, name: &str) -> ModelChoice {
+    ModelChoice {
+        key: ModelKey {
+            provider: provider.into(),
+            id: id.into(),
+        },
+        name: name.into(),
+        input: Vec::new(),
+        efforts: vec!["low".into(), "medium".into(), "high".into()],
+    }
 }
 
 fn frames(cx: &mut TestAppContext, f: &Fixture) {
@@ -196,4 +207,88 @@ fn the_composer_status_row_never_overlaps_while_a_turn_runs(cx: &mut TestAppCont
             }
         }
     }
+}
+
+#[gpui_kit::test]
+fn a_long_model_list_is_searched_from_the_keyboard_in_a_menu_wider_than_its_trigger(
+    cx: &mut TestAppContext,
+) {
+    let f = open(cx);
+    f.state.update(cx, |state, cx| {
+        let session = state.conversations.get_mut(&f.thread).unwrap();
+        session.models = (0..40)
+            .map(|ix| {
+                choice(
+                    "openrouter",
+                    &format!("vendor-{ix}/model-with-a-long-identifier-{ix}"),
+                    &format!("Default / OpenRouter model number {ix}"),
+                )
+            })
+            .chain([choice(
+                "anthropic",
+                "claude-sonnet-4-5",
+                "Claude Sonnet 4.5",
+            )])
+            .collect();
+        cx.emit(crate::app::PresentationChange::Thread(f.thread));
+        cx.notify();
+    });
+    cx.simulate_window_resize(f.window, size(px(760.), px(560.)));
+    frames(cx, &f);
+    cx.update_window(f.window, |_, window, cx| {
+        let picker = f.workspace.read(cx).model_picker.as_ref().unwrap();
+        assert_eq!(
+            picker.options.len(),
+            41,
+            "every discovered model is offered"
+        );
+        let select = picker.select.clone();
+        select.update(cx, |select, cx| select.focus(window, cx));
+    })
+    .unwrap();
+    frames(cx, &f);
+    cx.simulate_keystrokes(f.window, "down");
+    frames(cx, &f);
+    let first = "model-option-openrouter/vendor-0/model-with-a-long-identifier-0";
+    let sonnet = "model-option-anthropic/claude-sonnet-4-5";
+    cx.update_window(f.window, |_, window, _| {
+        let trigger = window.find("conversation-model").bounds();
+        let row = window.find(first);
+        assert!(row.visible(), "down opens the model menu");
+        assert!(
+            row.bounds().left() >= px(0.) && row.bounds().right() <= px(760.),
+            "the menu stays inside a narrow window: {:?}",
+            row.bounds()
+        );
+        assert!(
+            row.bounds().size.width > trigger.size.width * 1.5,
+            "the menu is wider than its trigger: {:?} vs {trigger:?}",
+            row.bounds()
+        );
+    })
+    .unwrap();
+    cx.simulate_input(f.window, "sonnet");
+    frames(cx, &f);
+    cx.update_window(f.window, |_, window, _| {
+        assert!(
+            window.try_find(first).is_none_or(|row| !row.visible()),
+            "the query hides models that do not match"
+        );
+        assert!(window.find(sonnet).visible(), "the query keeps the match");
+    })
+    .unwrap();
+    cx.simulate_keystrokes(f.window, "enter");
+    frames(cx, &f);
+    let selected =
+        std::iter::from_fn(|| f.commands.try_recv().ok()).find_map(|command| match command {
+            ConversationCommand::SelectModel(key) => Some(key),
+            _ => None,
+        });
+    assert_eq!(
+        selected,
+        Some(ModelKey {
+            provider: "anthropic".into(),
+            id: "claude-sonnet-4-5".into(),
+        })
+    );
 }

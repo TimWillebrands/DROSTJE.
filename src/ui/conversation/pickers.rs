@@ -5,7 +5,8 @@ use crate::{
 };
 use gpui_kit::{
     component::{
-        searchable_list::SearchableListItem,
+        ActiveTheme, h_flex,
+        searchable_list::{SearchableListItem, SearchableVec},
         select::{SelectEvent, SelectState},
     },
     *,
@@ -16,6 +17,7 @@ pub(super) struct ModelOption {
     key: ModelKey,
     label: SharedString,
     name: String,
+    route: SharedString,
 }
 
 impl SearchableListItem for ModelOption {
@@ -23,6 +25,25 @@ impl SearchableListItem for ModelOption {
 
     fn title(&self) -> SharedString {
         self.label.clone()
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        h_flex()
+            .id(SharedString::from(format!("model-option-{}", self.route)))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .justify_between()
+            .child(div().min_w_0().truncate().child(self.name.clone()))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .max_w(relative(0.6))
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.route.clone()),
+            )
     }
 
     fn value(&self) -> &ModelKey {
@@ -34,7 +55,7 @@ pub(in crate::ui) struct ModelPicker {
     pub(super) thread_id: ThreadId,
     pub(super) options: Vec<ModelOption>,
     pub(super) selected: Option<ModelKey>,
-    pub(super) select: Entity<SelectState<Vec<ModelOption>>>,
+    pub(super) select: Entity<SelectState<SearchableVec<ModelOption>>>,
     _subscription: Subscription,
 }
 
@@ -124,10 +145,14 @@ impl Workspace {
         let options: Vec<_> = session
             .into_iter()
             .flat_map(|session| &session.models)
-            .map(|model| ModelOption {
-                key: model.key.clone(),
-                name: model.name.clone(),
-                label: format!("{} · {}/{}", model.name, model.key.provider, model.key.id).into(),
+            .map(|model| {
+                let route = format!("{}/{}", model.key.provider, model.key.id);
+                ModelOption {
+                    key: model.key.clone(),
+                    name: model.name.clone(),
+                    label: format!("{} · {route}", model.name).into(),
+                    route: route.into(),
+                }
             })
             .collect();
         let selected = selected.cloned();
@@ -139,7 +164,7 @@ impl Workspace {
             if picker.options != options || picker.selected != selected {
                 picker.select.update(cx, |select, cx| {
                     if picker.options != options {
-                        select.set_items(options.clone(), window, cx);
+                        select.set_items(SearchableVec::new(options.clone()), window, cx);
                     }
                     if let Some(selected) = &selected {
                         select.set_selected_value(selected, window, cx);
@@ -153,7 +178,9 @@ impl Workspace {
             return;
         }
         let select = cx.new(|cx| {
-            let mut select = SelectState::new(options.clone(), None, window, cx);
+            let mut select =
+                SelectState::new(SearchableVec::new(options.clone()), None, window, cx)
+                    .searchable(true);
             if let Some(selected) = &selected {
                 select.set_selected_value(selected, window, cx);
             }
@@ -162,7 +189,7 @@ impl Workspace {
         let subscription = cx.subscribe_in(
             &select,
             window,
-            move |workspace, _, event: &SelectEvent<Vec<ModelOption>>, _, cx| {
+            move |workspace, _, event: &SelectEvent<SearchableVec<ModelOption>>, _, cx| {
                 let SelectEvent::Confirm(Some(key)) = event else {
                     return;
                 };

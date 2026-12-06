@@ -638,7 +638,11 @@ fn render_content(
                             .small()
                             .appearance(false)
                             .disabled(active)
-                            .placeholder("Select model"),
+                            .placeholder("Select model")
+                            .accessibility_label("Model")
+                            .search_placeholder("Search models")
+                            .menu_width(rems(32.))
+                            .menu_max_h(rems(24.)),
                     ),
             );
         }
