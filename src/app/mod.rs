@@ -1,4 +1,6 @@
 mod activity;
+mod alerts;
+pub use alerts::{AlertGate, Attention, DesktopAlert, alerted_thread};
 mod artifacts;
 pub use artifacts::ArtifactReceipt;
 mod bootstrap;
@@ -102,6 +104,8 @@ pub struct AppState {
     title_models_request: Option<Uuid>,
     pub notices: VecDeque<WorkspaceNotice>,
     pub notice_sequence: u64,
+    alerts: VecDeque<DesktopAlert>,
+    pub alert_sequence: u64,
     pub storage_error: Option<String>,
     pub pending_writes: usize,
     edited_threads: HashSet<ThreadId>,
@@ -210,6 +214,11 @@ impl AppState {
                 None
             }
         };
+        let startup_alerts: VecDeque<_> = notices
+            .iter()
+            .filter(|notice| notice.level == NoticeLevel::Error)
+            .map(|notice| DesktopAlert::Error(notice.text.clone()))
+            .collect();
         smol::spawn(persistence::run(store, requests, completed)).detach();
         let failed = events.clone();
         smol::spawn(async move {
@@ -332,6 +341,8 @@ impl AppState {
             title_models: None,
             title_models_request: None,
             notice_sequence: notices.len() as u64,
+            alert_sequence: startup_alerts.len() as u64,
+            alerts: startup_alerts,
             notices,
             installing_pi: false,
             pi_check: None,

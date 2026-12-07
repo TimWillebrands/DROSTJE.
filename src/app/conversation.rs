@@ -1126,7 +1126,16 @@ impl AppState {
                 session.tools.insert(tool.id.clone(), Arc::new(tool));
             }
             ConversationEvent::UserRequest(request) => {
-                session.requests.insert(request.id.clone(), request);
+                if session
+                    .requests
+                    .insert(request.id.clone(), request)
+                    .is_none()
+                {
+                    self.alert(DesktopAlert::Thread {
+                        thread: id,
+                        attention: Attention::Question,
+                    });
+                }
             }
             ConversationEvent::UserRequestDismissed { request_id } => {
                 session.requests.remove(&request_id);
@@ -1323,7 +1332,7 @@ impl AppState {
                     "error" => NoticeLevel::Error,
                     _ => NoticeLevel::Diagnostic,
                 };
-                self.notice(level, text);
+                self.record_notice(level, text);
             }
             ConversationEvent::LinkOffered { url, instructions } => {
                 if session.links.len() == 200 {
