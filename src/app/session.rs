@@ -37,7 +37,7 @@ pub struct ConversationSession {
     pub(super) interrupt_for_queue: bool,
 }
 impl ConversationSession {
-    pub(super) fn new(model: Option<ModelKey>) -> Self {
+    pub(crate) fn new(model: Option<ModelKey>) -> Self {
         Self {
             state: ConversationState::Starting,
             commands: None,

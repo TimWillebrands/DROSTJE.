@@ -28,6 +28,8 @@ use gpui_kit::{
 };
 
 const APP_ASSETS: AllAssets = AllAssets;
+pub const APP_IDENTIFIER: &str = "com.drostje.app";
+pub const APP_NAME: &str = "DROSTJE.";
 
 pub fn run() {
     if browser::serve_content_process() {
@@ -49,6 +51,7 @@ pub fn run() {
     gpui_kit::application()
         .with_assets(APP_ASSETS)
         .run(move |cx| {
+            cx.set_app_identity(APP_IDENTIFIER, APP_NAME);
             gpui_kit::init(cx);
             match &bootstrap {
                 Ok(bootstrap) => ui::theme::initialize(

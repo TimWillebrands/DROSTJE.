@@ -3,49 +3,6 @@ use super::*;
 pub(super) struct WorktreeProgressNotice;
 
 impl Workspace {
-    pub(super) fn show_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        let count = state
-            .notice_sequence
-            .wrapping_sub(self.seen_notice_sequence) as usize;
-        self.seen_notice_sequence = state.notice_sequence;
-        if count == 0 {
-            return;
-        }
-        let notes: Vec<_> = state
-            .notices
-            .iter()
-            .skip(state.notices.len().saturating_sub(count))
-            .filter(|notice| matches!(notice.level, NoticeLevel::Warning | NoticeLevel::Error))
-            .filter(|notice| {
-                ![
-                    state.storage_error.as_deref(),
-                    state.shutdown_error.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|error| notice.text.contains(error))
-            })
-            .filter(|notice| {
-                !state
-                    .conversation_thread()
-                    .and_then(|thread| state.conversations.get(&thread.id))
-                    .and_then(|session| session.error.as_deref())
-                    .is_some_and(|error| notice.text.contains(error))
-            })
-            .cloned()
-            .collect();
-        for notice in notes {
-            window.push_notification(
-                match notice.level {
-                    NoticeLevel::Warning => Notification::warning(notice.text),
-                    _ => Notification::error(notice.text),
-                },
-                cx,
-            );
-        }
-    }
-
     pub(super) fn open_commit_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self
             .state
