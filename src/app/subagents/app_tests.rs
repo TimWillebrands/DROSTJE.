@@ -1673,24 +1673,35 @@ fn a_spawn_whose_child_cannot_join_a_space_leaves_nothing_a_retry_could_find(
 }
 
 #[gpui_kit::test]
-fn open_parent_names_a_parent_moved_to_another_space_as_moved_not_archived(
-    cx: &mut TestAppContext,
-) {
+fn a_parent_moved_to_another_space_takes_its_subagents_along(cx: &mut TestAppContext) {
     let f = open(cx);
     let parent = parent(&f, cx, "omp", None);
     let child = spawned(
         &f,
         cx,
         &parent,
-        json!({"prompt": "Stay here", "request_id": "stay"}),
+        json!({"prompt": "Come along", "request_id": "along"}),
     )
     .id;
     f.state.update(cx, |state, _| {
         let elsewhere = state.create_space("Elsewhere").unwrap();
+        let alone = state.move_thread_to_space(child, elsewhere).unwrap_err();
+        assert!(
+            alone.to_string().contains("moves with its parent"),
+            "{alone:#}"
+        );
+        assert_ne!(state.thread_space(child), Some(elsewhere));
+
         state.move_thread_to_space(parent.id, elsewhere).unwrap();
+        assert_eq!(state.thread_space(parent.id), Some(elsewhere));
+        assert_eq!(state.thread_space(child), Some(elsewhere));
         assert_eq!(
             state.open_parent_reason(child),
-            Some(PARENT_IN_ANOTHER_SPACE.into())
+            Some(PARENT_IN_ANOTHER_SPACE.into()),
+            "seen from the Space they left"
         );
+
+        state.switch_space(elsewhere).unwrap();
+        assert_eq!(state.open_parent_reason(child), None);
     });
 }

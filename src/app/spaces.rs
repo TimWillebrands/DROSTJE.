@@ -6,6 +6,7 @@ const SETTING: &str = "spaces";
 const VERSION: u32 = 3;
 const DEFAULT_SPACE: SpaceId = Uuid::from_u128(0);
 const MAX_NAME_LENGTH: usize = 80;
+const SUBAGENT_MOVES_WITH_PARENT: &str = "A Subagent moves with its parent Conversation";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -519,6 +520,7 @@ impl Spaces {
         project: ProjectId,
         source: SpaceId,
         target: SpaceId,
+        snapshot: &WorkspaceSnapshot,
     ) -> Result<()> {
         anyhow::ensure!(
             self.sessions.contains_key(&target),
@@ -528,18 +530,44 @@ impl Spaces {
             self.threads.get(&thread) == Some(&source),
             "Thread is not in the source space"
         );
+        anyhow::ensure!(
+            !snapshot
+                .threads
+                .iter()
+                .any(|item| item.id == thread && item.subagent.is_some()),
+            SUBAGENT_MOVES_WITH_PARENT
+        );
         if source == target {
             return Ok(());
         }
+        let moved: Vec<ThreadId> = std::iter::once(thread)
+            .chain(
+                snapshot
+                    .threads
+                    .iter()
+                    .filter(|item| {
+                        item.subagent
+                            .as_ref()
+                            .is_some_and(|link| link.parent == thread)
+                    })
+                    .map(|item| item.id),
+            )
+            .collect();
         self.projects.entry(project).or_default().insert(target);
-        self.threads.insert(thread, target);
+        for id in &moved {
+            self.threads.insert(*id, target);
+        }
         if let Some(session) = self.sessions.get_mut(&source) {
-            session.open_threads.retain(|open| *open != thread);
-            if session.selected_thread == Some(thread) {
+            session.open_threads.retain(|open| !moved.contains(open));
+            if session
+                .selected_thread
+                .is_some_and(|selected| moved.contains(&selected))
+            {
                 session.selected_thread = None;
             }
             session.layout = None;
         }
+        self.remove_cross_space_thread_state();
         Ok(())
     }
 
@@ -757,7 +785,9 @@ impl AppState {
             .map(|item| item.project_id)
             .context("Thread no longer exists")?;
         let source = self.active_space;
-        self.change_spaces(|spaces, _| spaces.move_thread(thread, project, source, target))
+        self.change_spaces(|spaces, snapshot| {
+            spaces.move_thread(thread, project, source, target, snapshot)
+        })
     }
 
     pub fn delete_space(&mut self, id: SpaceId) -> Result<()> {
@@ -820,9 +850,10 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_SPACE, SETTING, Spaces, VERSION};
+    use super::{DEFAULT_SPACE, SETTING, SUBAGENT_MOVES_WITH_PARENT, Spaces, VERSION};
     use crate::model::{
-        FactoryLaunch, Project, ProjectDefaults, Thread, ThreadKind, WorkspaceSnapshot,
+        FactoryLaunch, Project, ProjectDefaults, SubagentLink, Thread, ThreadKind,
+        WorkspaceSnapshot,
     };
     use serde_json::json;
     use std::{
@@ -1028,7 +1059,7 @@ mod tests {
         let other = spaces.create("Personal").unwrap();
         spaces.register_project(project, target);
         spaces
-            .move_thread(other_thread_id, project, DEFAULT_SPACE, other)
+            .move_thread(other_thread_id, project, DEFAULT_SPACE, other, &snapshot)
             .unwrap();
 
         spaces
@@ -1236,7 +1267,7 @@ mod tests {
         let other = spaces.create("Research").unwrap();
 
         spaces
-            .move_thread(thread, project, DEFAULT_SPACE, other)
+            .move_thread(thread, project, DEFAULT_SPACE, other, &snapshot)
             .unwrap();
 
         assert_eq!(spaces.threads.get(&thread), Some(&other));
@@ -1248,6 +1279,48 @@ mod tests {
         assert_eq!(saved["threads"][thread.to_string()], json!(other));
         assert!(spaces.active_session().open_threads.is_empty());
         assert!(spaces.active_session().selected_thread.is_none());
+    }
+
+    #[test]
+    fn moving_a_parent_takes_its_subagents_along_and_a_subagent_never_moves_alone() {
+        let mut snapshot = fixture();
+        let project = snapshot.projects[0].id;
+        let parent = snapshot.threads[0].id;
+        let subagent = Uuid::from_u128(7);
+        let bystander = Uuid::from_u128(8);
+        let mut child = snapshot.threads[0].clone();
+        child.id = subagent;
+        child.subagent = Some(SubagentLink {
+            parent,
+            request_id: "review".into(),
+            turn: None,
+        });
+        let mut unrelated = snapshot.threads[0].clone();
+        unrelated.id = bystander;
+        snapshot.threads.extend([child, unrelated]);
+        let mut spaces = Spaces::load(&snapshot).unwrap();
+        let other = spaces.create("Research").unwrap();
+        let default = spaces.sessions.get_mut(&DEFAULT_SPACE).unwrap();
+        default.open_threads = vec![parent, subagent, bystander];
+        default.selected_thread = Some(subagent);
+
+        let refusal = spaces
+            .move_thread(subagent, project, DEFAULT_SPACE, other, &snapshot)
+            .unwrap_err();
+        assert_eq!(refusal.to_string(), SUBAGENT_MOVES_WITH_PARENT);
+        assert_eq!(spaces.threads[&subagent], DEFAULT_SPACE);
+
+        spaces
+            .move_thread(parent, project, DEFAULT_SPACE, other, &snapshot)
+            .unwrap();
+
+        assert_eq!(spaces.threads[&parent], other);
+        assert_eq!(spaces.threads[&subagent], other);
+        assert_eq!(spaces.threads[&bystander], DEFAULT_SPACE);
+        let default = &spaces.sessions[&DEFAULT_SPACE];
+        assert_eq!(default.open_threads, vec![bystander]);
+        assert_eq!(default.selected_thread, None);
+        spaces.validate(&snapshot).unwrap();
     }
 
     #[test]
