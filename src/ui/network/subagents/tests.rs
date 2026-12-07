@@ -1,6 +1,6 @@
 use super::{
-    DEFAULT_EFFORT, DEFAULT_MODEL, Follow, MISSING, Section, SubagentList, effort_label,
-    elapsed_label, model_label, status_label, title, token_label,
+    DEFAULT_EFFORT, DEFAULT_MODEL, EMPTY_CAN_START, Follow, MISSING, Section, SubagentList,
+    effort_label, elapsed_label, empty_hint, model_label, status_label, title, token_label,
 };
 use crate::{
     app::{RowStatus, SpendStatus, SubagentRow},
@@ -164,6 +164,15 @@ fn missing_values_read_as_a_dash_and_null_settings_as_their_defaults() {
             "Unknown"
         ]
     );
+}
+
+#[test]
+fn the_empty_list_says_why_no_subagent_can_start_or_that_the_agent_can_start_them() {
+    assert_eq!(
+        empty_hint(Some("Join the Space network first")),
+        "Join the Space network first"
+    );
+    assert_eq!(empty_hint(None), EMPTY_CAN_START);
 }
 
 #[test]

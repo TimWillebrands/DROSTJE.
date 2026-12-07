@@ -210,8 +210,14 @@ pub(super) fn last_assistant_text(messages: &[Arc<Message>]) -> String {
                     .content
                     .iter()
                     .filter_map(|block| match block {
-                        ContentBlock::Text(text) if !text.trim().is_empty() => Some(text.as_str()),
-                        _ => None,
+                        ContentBlock::Text(text) => {
+                            (!text.trim().is_empty()).then_some(text.as_str())
+                        }
+                        ContentBlock::Thinking(_)
+                        | ContentBlock::Image(_)
+                        | ContentBlock::ImageError(_)
+                        | ContentBlock::PeerMessage(_)
+                        | ContentBlock::ToolCall { .. } => None,
                     })
                     .collect();
                 if !text.is_empty() {
@@ -600,7 +606,6 @@ impl AppState {
                     "harness": name,
                     "name": harness::display_name(name),
                     "setup_issue": self.harness_setup_issue(name),
-                    "authenticated": Value::Null,
                     "permissions": modes,
                     "inherit": inherit,
                     "models": self.live_models(name).map(|models| models

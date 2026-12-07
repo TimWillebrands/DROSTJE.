@@ -278,7 +278,14 @@ impl NetworkPanel {
                     let thread = match event {
                         PresentationChange::Thread(thread)
                         | PresentationChange::Transcript(thread) => *thread,
-                        _ => return,
+                        PresentationChange::Draft(_)
+                        | PresentationChange::Diff(_)
+                        | PresentationChange::Review(_)
+                        | PresentationChange::WorktreeRequest(_)
+                        | PresentationChange::CommitSubject(_)
+                        | PresentationChange::Persistence
+                        | PresentationChange::Selection
+                        | PresentationChange::Projects => return,
                     };
                     let ours = thread == id
                         || state.read(cx).snapshot.threads.iter().any(|candidate| {

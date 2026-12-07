@@ -697,7 +697,6 @@ fn spawns_are_refused_for_depth_capacity_consent_setup_and_permission(cx: &mut T
         .find(|harness| harness["harness"] == "codex")
         .unwrap();
     assert_eq!(codex_caps["inherit"]["mode"], "read-only");
-    assert_eq!(codex_caps["authenticated"], Value::Null);
     let allowed: Vec<_> = codex_caps["permissions"]
         .as_array()
         .unwrap()

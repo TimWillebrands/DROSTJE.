@@ -1,6 +1,6 @@
 use super::subagents::{
-    EMPTY_TITLE, Section, SubagentList, effort_label, elapsed_label, model_label, status_label,
-    title, token_label,
+    EMPTY_TITLE, Section, SubagentList, effort_label, elapsed_label, empty_hint, model_label,
+    status_label, title, token_label,
 };
 use crate::{
     app::{RowStatus, SubagentRow},
@@ -124,7 +124,8 @@ fn tokens(row: &SubagentRow, cx: &App) -> AnyElement {
         }
         None => element
             .tooltip(|window, cx| {
-                Tooltip::new("Token spend: this Subagent has no runtime yet").build(window, cx)
+                Tooltip::new("Token spend is known only while this Subagent's runtime is open")
+                    .build(window, cx)
             })
             .into_any_element(),
     }
@@ -166,10 +167,7 @@ impl ListDelegate for SubagentRows {
         _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> impl IntoElement {
-        let how = match &self.start_reason {
-            Some(reason) => reason.clone(),
-            None => "This Conversation's agent can start Subagents; each appears here while it runs and after it reports.".into(),
-        };
+        let how = empty_hint(self.start_reason.as_deref()).to_owned();
         v_flex()
             .id("subagents-empty")
             .debug_selector(|| "subagents-empty".into())

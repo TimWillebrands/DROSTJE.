@@ -106,7 +106,7 @@ pub(crate) fn with_reason_within(
         SubagentReportOutcome::Unknown { reason } => SubagentReportOutcome::Unknown {
             reason: cut(&reason, limit).into(),
         },
-        settled => settled,
+        settled @ (SubagentReportOutcome::Completed | SubagentReportOutcome::Stopped) => settled,
     }
 }
 

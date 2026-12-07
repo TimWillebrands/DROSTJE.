@@ -8,7 +8,8 @@ use crate::{
 };
 
 pub const MISSING: &str = "—";
-pub const EMPTY_TITLE: &str = "No Subagents yet.";
+pub const EMPTY_TITLE: &str = "No Subagents yet";
+pub const EMPTY_CAN_START: &str = "This Conversation's agent can start Subagents; each appears here while it runs and after it reports.";
 pub const DEFAULT_MODEL: &str = "Harness default";
 pub const DEFAULT_EFFORT: &str = "Default effort";
 
@@ -97,8 +98,8 @@ impl SubagentList {
         self.running.iter().chain(&self.earlier)
     }
 
-    pub fn row(&self, section: Section, row: usize) -> Option<&SubagentRow> {
-        self.section(section).get(row)
+    pub fn row(&self, section: Section, row_ix: usize) -> Option<&SubagentRow> {
+        self.section(section).get(row_ix)
     }
 
     pub fn position(&self, thread: ThreadId) -> Option<(Section, usize)> {
@@ -106,21 +107,21 @@ impl SubagentList {
             self.section(section)
                 .iter()
                 .position(|row| row.thread == thread)
-                .map(|row| (section, row))
+                .map(|row_ix| (section, row_ix))
         })
     }
 
     pub fn selected(&self) -> Option<&SubagentRow> {
-        let (section, row) = self.position(self.selected?)?;
-        self.row(section, row)
+        let (section, row_ix) = self.position(self.selected?)?;
+        self.row(section, row_ix)
     }
 
     pub fn selected_index(&self) -> Option<(Section, usize)> {
         self.position(self.selected?)
     }
 
-    pub fn select(&mut self, section: Section, row: usize) {
-        if let Some(row) = self.row(section, row) {
+    pub fn select(&mut self, section: Section, row_ix: usize) {
+        if let Some(row) = self.row(section, row_ix) {
             self.selected = Some(row.thread);
         }
     }
@@ -190,19 +191,23 @@ impl SubagentList {
     }
 
     fn selected_position(&self) -> Option<(Section, usize)> {
-        let (section, row) = self.position(self.selected?)?;
+        let (section, row_ix) = self.position(self.selected?)?;
         Some((
             section,
             match section {
-                Section::Running => row,
-                Section::Earlier => self.running.len() + row,
+                Section::Running => row_ix,
+                Section::Earlier => self.running.len() + row_ix,
             },
         ))
     }
 
-    fn flat(&self, index: usize) -> Option<&SubagentRow> {
-        self.rows().nth(index)
+    fn flat(&self, flat_ix: usize) -> Option<&SubagentRow> {
+        self.rows().nth(flat_ix)
     }
+}
+
+pub fn empty_hint(start_reason: Option<&str>) -> &str {
+    start_reason.unwrap_or(EMPTY_CAN_START)
 }
 
 pub fn title(row: &SubagentRow) -> &str {

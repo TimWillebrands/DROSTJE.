@@ -1119,7 +1119,12 @@ impl AppState {
                     session.requests.clear();
                     if std::mem::take(&mut session.auto_dispatch) {
                         start_failed = Some(session.error.clone().unwrap_or_else(|| {
-                            format!("the runtime became {state:?} before its first prompt was sent")
+                            let ended = if state == ConversationState::Failed {
+                                "failed"
+                            } else {
+                                "disconnected"
+                            };
+                            format!("the runtime {ended} before its first prompt was sent")
                         }));
                     }
                     runtime_stopped = true;

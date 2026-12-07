@@ -254,6 +254,24 @@ fn subagents_render_every_state_and_enter_opens_the_selected_child(cx: &mut Test
         })
         .unwrap();
     }
+    let panel = network(cx, &f);
+    let (shown, expected) = cx.read(|cx| {
+        (
+            panel
+                .read(cx)
+                .subagents
+                .read(cx)
+                .delegate()
+                .start_reason
+                .clone(),
+            f.state.read(cx).subagent_start_reason(f.parent),
+        )
+    });
+    assert!(
+        shown.is_some(),
+        "an unjoined parent's empty list names why nothing can start"
+    );
+    assert_eq!(shown, expected);
     assert_eq!(
         reason(cx, &f, Command::OpenSubagent).as_deref(),
         Some(commands::SELECT_SUBAGENT_FIRST)
