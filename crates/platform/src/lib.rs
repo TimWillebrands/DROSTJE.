@@ -1199,18 +1199,42 @@ mod tests {
     }
 
     #[test]
-    fn application_icon_is_a_filled_rounded_square() {
+    fn application_icon_follows_the_macos_icon_grid() {
+        const CANVAS: u32 = 1024;
+        const BODY_START: u32 = 100;
+        const BODY_END: u32 = CANVAS - BODY_START;
         let icon = image::load_from_memory(APPLICATION_ICON)
             .expect("application icon should decode")
             .into_rgba8();
+        let opaque = |x: u32, y: u32| icon.get_pixel(x, y).0[3] >= 250;
 
-        assert_eq!(icon.dimensions(), (1024, 1024));
-        for corner in [(0, 0), (1023, 0), (0, 1023), (1023, 1023)] {
-            assert_eq!(icon.get_pixel(corner.0, corner.1).0[3], 0);
+        assert_eq!(icon.dimensions(), (CANVAS, CANVAS));
+        let body_columns: Vec<u32> = (0..CANVAS).filter(|&x| opaque(x, CANVAS / 2)).collect();
+        let body_rows: Vec<u32> = (0..CANVAS).filter(|&y| opaque(CANVAS / 2, y)).collect();
+        for span in [&body_columns, &body_rows] {
+            let (first, last) = (span[0], span[span.len() - 1]);
+            assert!(
+                first.abs_diff(BODY_START) <= 2 && (last + 1).abs_diff(BODY_END) <= 2,
+                "the opaque body spans {first}..={last}, the grid wants {BODY_START}..{BODY_END}",
+            );
         }
-        assert!(icon.get_pixel(512, 512).0[3] >= 250);
-        let filled_pixels = icon.pixels().filter(|pixel| pixel.0[3] >= 250).count();
-        assert!(filled_pixels * 100 / (1024 * 1024) >= 80);
+        for edge in [0, CANVAS / 2, CANVAS - 1] {
+            for (x, y) in [(edge, 0), (0, edge), (edge, CANVAS - 1), (CANVAS - 1, edge)] {
+                assert!(
+                    icon.get_pixel(x, y).0[3] <= 8,
+                    "the margin at {x},{y} should stay transparent for the drop shadow",
+                );
+            }
+        }
+        for (x, y) in [
+            (BODY_START + 4, BODY_START + 4),
+            (BODY_END - 5, BODY_END - 5),
+        ] {
+            assert!(
+                !opaque(x, y),
+                "the body corner at {x},{y} should be rounded"
+            );
+        }
     }
 
     #[test]

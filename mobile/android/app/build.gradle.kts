@@ -2,27 +2,34 @@ plugins {
     id("com.android.application")
 }
 
-abstract class DesktopLauncherIcon : DefaultTask() {
+abstract class LauncherIconLayers : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val artwork: RegularFileProperty
+    abstract val foreground: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val background: RegularFileProperty
 
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
 
     @TaskAction
     fun generate() {
-        val destination = outputDirectory.file("drawable-nodpi/ic_launcher_desktop.png").get().asFile
-        destination.parentFile.mkdirs()
-        artwork.get().asFile.copyTo(destination, overwrite = true)
+        val drawables = outputDirectory.dir("drawable-nodpi").get().asFile
+        drawables.mkdirs()
+        foreground.get().asFile.copyTo(drawables.resolve("ic_launcher_layer_foreground.png"), overwrite = true)
+        background.get().asFile.copyTo(drawables.resolve("ic_launcher_layer_background.png"), overwrite = true)
     }
 }
 
 androidComponents.onVariants { variant ->
-    val icon = tasks.register<DesktopLauncherIcon>("${variant.name}DesktopLauncherIcon") {
-        artwork.set(rootProject.layout.projectDirectory.file("../../assets/drostje-app-icon.png"))
+    val assets = rootProject.layout.projectDirectory.dir("../../assets")
+    val icon = tasks.register<LauncherIconLayers>("${variant.name}LauncherIconLayers") {
+        foreground.set(assets.file("drostje-launcher-foreground.png"))
+        background.set(assets.file("drostje-launcher-background.png"))
     }
-    variant.sources.res?.addGeneratedSourceDirectory(icon, DesktopLauncherIcon::outputDirectory)
+    variant.sources.res?.addGeneratedSourceDirectory(icon, LauncherIconLayers::outputDirectory)
 }
 
 android {
