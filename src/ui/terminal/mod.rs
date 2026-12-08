@@ -81,14 +81,28 @@ pub fn neovim_jump_expression(file: &Path, line: Option<u32>, column: Option<u32
     format!("execute([{}])", commands.join(", "))
 }
 
+const UNWRITTEN_FILE_BUFFERS_EXPRESSION: &str = "len(filter(getbufinfo({'bufmodified': 1}), {_, buffer -> index(['', 'acwrite'], getbufvar(buffer.bufnr, '&buftype')) >= 0}))";
+
+pub fn neovim_has_unwritten_changes(executable: &Path, socket: &Path) -> Result<bool, String> {
+    let count = neovim_eval(executable, socket, UNWRITTEN_FILE_BUFFERS_EXPRESSION)?;
+    count
+        .parse::<usize>()
+        .map(|count| count > 0)
+        .map_err(|_| format!("Neovim reported an unexpected buffer count: {count:?}"))
+}
+
 pub fn neovim_remote(executable: &Path, socket: &Path, expression: &str) -> Result<(), String> {
+    neovim_eval(executable, socket, expression).map(drop)
+}
+
+fn neovim_eval(executable: &Path, socket: &Path, expression: &str) -> Result<String, String> {
     let mut child = Command::new(executable)
         .args(["-u", "NONE", "-i", "NONE", "-n", "--headless", "--server"])
         .arg(socket)
         .arg("--remote-expr")
         .arg(expression)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("Neovim could not be asked to open the file: {error}"))?;
@@ -108,6 +122,10 @@ pub fn neovim_remote(executable: &Path, socket: &Path, expression: &str) -> Resu
             Err(error) => return Err(format!("Neovim request failed: {error}")),
         }
     };
+    let mut stdout = String::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        let _ = pipe.read_to_string(&mut stdout);
+    }
     let mut stderr = String::new();
     if let Some(mut pipe) = child.stderr.take() {
         let _ = pipe.read_to_string(&mut stderr);
@@ -116,7 +134,7 @@ pub fn neovim_remote(executable: &Path, socket: &Path, expression: &str) -> Resu
     let stderr = stderr.strip_prefix("Lua: ").unwrap_or(stderr);
     let stderr = stderr.strip_prefix("Vim:").unwrap_or(stderr);
     if status.success() && stderr.is_empty() {
-        Ok(())
+        Ok(stdout.trim().to_owned())
     } else if stderr.is_empty() {
         Err(format!("Neovim rejected the request ({status})"))
     } else {
@@ -448,7 +466,10 @@ impl Render for TerminalPane {
 
 #[cfg(test)]
 mod tests {
-    use super::{NeovimTarget, neovim_args, neovim_jump_expression, neovim_remote};
+    use super::{
+        NeovimTarget, neovim_args, neovim_has_unwritten_changes, neovim_jump_expression,
+        neovim_remote,
+    };
     use std::{
         ffi::OsString,
         path::Path,
@@ -508,48 +529,108 @@ mod tests {
         );
     }
 
+    struct HeadlessNeovim {
+        executable: std::path::PathBuf,
+        dir: std::path::PathBuf,
+        socket: std::path::PathBuf,
+        server: std::process::Child,
+    }
+    impl HeadlessNeovim {
+        fn start() -> Option<Self> {
+            let Ok(executable) = crate::platform::resolve_executable("nvim", None) else {
+                eprintln!("nvim not installed; skipping");
+                return None;
+            };
+            let dir = std::env::temp_dir().join(format!(
+                "drostje-nvim-remote-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..8]
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let socket = dir.join("s.sock");
+            let server = Command::new(&executable)
+                .args(["--headless", "-u", "NONE", "-i", "NONE", "-n", "--listen"])
+                .arg(&socket)
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !socket.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Some(Self {
+                executable,
+                dir,
+                socket,
+                server,
+            })
+        }
+        fn run(&self, expression: &str) {
+            neovim_remote(&self.executable, &self.socket, expression)
+                .expect("headless Neovim accepts the setup command");
+        }
+        fn unwritten(&self) -> Result<bool, String> {
+            neovim_has_unwritten_changes(&self.executable, &self.socket)
+        }
+    }
+    impl Drop for HeadlessNeovim {
+        fn drop(&mut self) {
+            let _ = self.server.kill();
+            let _ = self.server.wait();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
     #[test]
-    fn remote_jump_moves_a_listening_neovim_and_reports_errors() {
-        let Ok(executable) = crate::platform::resolve_executable("nvim", None) else {
-            eprintln!("nvim not installed; skipping");
+    fn unwritten_changes_count_only_buffers_that_belong_to_a_file() {
+        let Some(neovim) = HeadlessNeovim::start() else {
             return;
         };
-        let dir = std::env::temp_dir().join(format!(
-            "drostje-nvim-remote-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..8]
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a.txt");
+        let file = neovim.dir.join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        neovim.run(&neovim_jump_expression(&file, None, None));
+        assert_eq!(neovim.unwritten(), Ok(false));
+        neovim.run("execute('enew | setlocal buftype=nofile | call setline(1, \"scratch\")')");
+        assert_eq!(neovim.unwritten(), Ok(false));
+        neovim.run("execute('buffer a.txt | call setline(1, \"changed\")')");
+        assert_eq!(neovim.unwritten(), Ok(true));
+        neovim.run("execute('write')");
+        assert_eq!(neovim.unwritten(), Ok(false));
+        neovim.run("execute('enew | call setline(1, \"unnamed\")')");
+        assert_eq!(neovim.unwritten(), Ok(true));
+    }
+
+    #[test]
+    fn unwritten_changes_are_an_error_when_neovim_is_gone() {
+        let Some(neovim) = HeadlessNeovim::start() else {
+            return;
+        };
+        let socket = neovim.dir.join("missing.sock");
+        assert!(neovim_has_unwritten_changes(&neovim.executable, &socket).is_err());
+    }
+
+    #[test]
+    fn remote_jump_moves_a_listening_neovim_and_reports_errors() {
+        let Some(neovim) = HeadlessNeovim::start() else {
+            return;
+        };
+        let (executable, socket) = (&neovim.executable, &neovim.socket);
+        let file = neovim.dir.join("a.txt");
         std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
-        let socket = dir.join("s.sock");
-        let mut server = Command::new(&executable)
-            .args(["--headless", "-u", "NONE", "-i", "NONE", "-n", "--listen"])
-            .arg(&socket)
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !socket.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
         let jumped = neovim_remote(
-            &executable,
-            &socket,
+            executable,
+            socket,
             &neovim_jump_expression(&file, Some(3), None),
         );
-        let position = Command::new(&executable)
+        let position = Command::new(executable)
             .args(["-u", "NONE", "-i", "NONE", "-n", "--headless", "--server"])
-            .arg(&socket)
+            .arg(socket)
             .args(["--remote-expr", "expand('%:t') .. ':' .. line('.')"])
             .output()
             .unwrap();
-        let failed = neovim_remote(&executable, &socket, "execute('DrostjeMissing')");
-        let _ = server.kill();
-        let _ = server.wait();
-        let _ = std::fs::remove_dir_all(&dir);
+        let failed = neovim_remote(executable, socket, "execute('DrostjeMissing')");
         assert_eq!(jumped, Ok(()));
         assert_eq!(String::from_utf8_lossy(&position.stdout).trim(), "a.txt:3");
         assert_eq!(
