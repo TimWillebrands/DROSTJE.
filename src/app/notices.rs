@@ -16,6 +16,14 @@ pub struct WorkspaceNotice {
 
 impl AppState {
     pub fn notice(&mut self, level: NoticeLevel, text: impl Into<String>) {
+        let text = text.into();
+        if level == NoticeLevel::Error {
+            self.alert(DesktopAlert::Error(text.clone()));
+        }
+        self.record_notice(level, text);
+    }
+
+    pub(super) fn record_notice(&mut self, level: NoticeLevel, text: impl Into<String>) {
         self.notice_sequence = self.notice_sequence.wrapping_add(1);
         if self.notices.len() == 200 {
             self.notices.pop_front();

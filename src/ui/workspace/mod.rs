@@ -1,6 +1,7 @@
 mod actions;
 pub(super) mod activity;
 mod browser;
+mod desktop_alerts;
 mod dialogs;
 mod execute;
 mod focus;
@@ -215,7 +216,8 @@ pub struct Workspace {
     layout_save: Option<Task<()>>,
     presented_space: SpaceId,
     preparing_space_change: bool,
-    seen_notice_sequence: u64,
+    seen_alert_sequence: u64,
+    alert_gate: crate::app::AlertGate,
     reopening: Option<Region>,
     dock_measurement: Rc<Cell<Option<Bounds<Pixels>>>>,
     presented_thread: Option<ThreadId>,
@@ -354,7 +356,8 @@ impl Workspace {
             layout_save: None,
             presented_space,
             preparing_space_change: false,
-            seen_notice_sequence: 0,
+            seen_alert_sequence: 0,
+            alert_gate: Default::default(),
             reopening: None,
             dock_measurement: Rc::new(Cell::new(None)),
             state_revision: 0,
@@ -449,7 +452,7 @@ impl Workspace {
                 workspace.sync_effort_picker(window, cx);
                 workspace.sync_permission_mode_picker(window, cx);
                 workspace.sync_detail_surface(window, cx);
-                workspace.show_notices(window, cx);
+                workspace.post_desktop_alerts(window, cx);
                 workspace.sync_selection_panels(window, cx);
                 workspace.sync_visible_threads(cx);
                 workspace.sync_open_subagent_follows(cx);
@@ -461,6 +464,7 @@ impl Workspace {
             window,
             |workspace, _, event: &PresentationChange, window, cx| {
                 workspace.state_revision += 1;
+                workspace.post_desktop_alerts(window, cx);
                 if let PresentationChange::Thread(id) | PresentationChange::Transcript(id) = *event
                 {
                     workspace.sync_subagent_follow(id, cx);
@@ -484,11 +488,9 @@ impl Workspace {
                         workspace.sync_effort_picker(window, cx);
                         workspace.sync_permission_mode_picker(window, cx);
                         workspace.sync_detail_surface(window, cx);
-                        workspace.show_notices(window, cx);
                     }
                     PresentationChange::WorktreeRequest(request) => {
                         workspace.settle_worktree_dialog(request, window, cx);
-                        workspace.show_notices(window, cx);
                     }
                     _ => return,
                 }
@@ -543,8 +545,9 @@ impl Workspace {
         workspace.sync_permission_mode_picker(window, cx);
         workspace.sync_selection_panels(window, cx);
         workspace.sync_visible_threads(cx);
+        workspace.attach_desktop_alerts(window, cx);
         cx.defer_in(window, |workspace, window, cx| {
-            workspace.show_notices(window, cx)
+            workspace.post_desktop_alerts(window, cx)
         });
         workspace.prepare_projects_cursor(cx);
         let initial_panel = if ProjectsSidebar::capture(&workspace.dock.read(cx).dump(cx))
@@ -694,6 +697,9 @@ impl Render for Recovery {
     }
 }
 
+#[cfg(all(test, feature = "runtime-qa"))]
+#[path = "desktop_alerts_ui_tests.rs"]
+mod desktop_alerts_ui_tests;
 #[cfg(all(test, feature = "runtime-qa"))]
 #[path = "shutdown_ui_tests.rs"]
 mod shutdown_ui_tests;

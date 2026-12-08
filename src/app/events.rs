@@ -231,6 +231,7 @@ impl AppState {
                     self.receive_conversation(id, event, cx);
                     if was_running && !self.active_threads.contains(&id) {
                         self.turn_ended(id);
+                        self.alert_turn_ended(id);
                     }
                     if project_rows_changed {
                         cx.emit(PresentationChange::Projects);
