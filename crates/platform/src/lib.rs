@@ -981,18 +981,66 @@ pub fn rename_branch(worktree: &Path, old: &str, new: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedWorktree {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+}
+
+pub fn list_worktrees(root: &Path) -> Result<Vec<LinkedWorktree>> {
+    parse_worktree_list(&git(root, &["worktree", "list", "--porcelain", "-z"])?)
+}
+
+fn parse_worktree_list(listing: &str) -> Result<Vec<LinkedWorktree>> {
+    let mut worktrees = Vec::new();
+    for record in listing.split("\0\0") {
+        let mut path = None;
+        let mut branch = None;
+        let mut usable = true;
+        for line in record.split('\0').filter(|line| !line.is_empty()) {
+            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+            match key {
+                "worktree" => path = Some(value),
+                "branch" => {
+                    branch = Some(
+                        value
+                            .strip_prefix("refs/heads/")
+                            .unwrap_or(value)
+                            .to_owned(),
+                    )
+                }
+                "bare" | "prunable" => usable = false,
+                _ => {}
+            }
+        }
+        match path {
+            Some(path) if usable => worktrees.push(LinkedWorktree {
+                path: fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)),
+                branch,
+            }),
+            Some(_) => {}
+            None if record.trim_matches('\0').is_empty() => {}
+            None => bail!("Git listed a worktree in an unexpected format: {record:?}"),
+        }
+    }
+    Ok(worktrees)
+}
+
 pub fn inspect_worktree(
     project_root: &Path,
     path: &Path,
     branch: &str,
-    base: &str,
+    merge_base: Option<&str>,
 ) -> Result<WorktreeStatus> {
     if !path.is_dir() {
         return Ok(WorktreeStatus::default());
     }
     let head_branch = worktree_head_branch(path)?;
     let clean = !has_changes(path)?;
-    let merged = branch_is_merged(project_root, branch, base)?;
+    let merged = match merge_base {
+        Some(base) => branch_is_merged(project_root, branch, base)?,
+        None => false,
+    };
     Ok(WorktreeStatus {
         exists: true,
         clean,
@@ -1440,7 +1488,7 @@ mod tests {
             ],
         );
         let status =
-            inspect_worktree(&repository.0, &created, "drostje/amber-heron", "main").unwrap();
+            inspect_worktree(&repository.0, &created, "drostje/amber-heron", Some("main")).unwrap();
         assert!(status.exists && status.clean && !status.merged);
         assert_eq!(status.head_branch.as_deref(), Some("drostje/amber-heron"));
         assert!(delete_branch(&repository.0, "drostje/amber-heron").is_err());
@@ -1455,14 +1503,16 @@ mod tests {
         assert!(worktree_head_branch(&repository.0.join("..")).is_err());
 
         fs::write(created.join("scratch.txt"), "untracked\n").unwrap();
-        let dirty = inspect_worktree(&repository.0, &created, "drostje/fix-login", "main").unwrap();
+        let dirty =
+            inspect_worktree(&repository.0, &created, "drostje/fix-login", Some("main")).unwrap();
         assert!(!dirty.clean);
         assert!(remove_worktree(&repository.0, &created, false).is_err());
         git(&created, &["checkout", "--detach"]);
         assert_eq!(worktree_head_branch(&created).unwrap(), None);
         remove_worktree(&repository.0, &created, true).unwrap();
         assert!(!created.exists());
-        let gone = inspect_worktree(&repository.0, &created, "drostje/fix-login", "main").unwrap();
+        let gone =
+            inspect_worktree(&repository.0, &created, "drostje/fix-login", Some("main")).unwrap();
         assert!(!gone.exists);
 
         let second = data.join("worktrees").join("repo").join("bold-otter");
@@ -1473,6 +1523,83 @@ mod tests {
         assert!(branch_is_merged(&repository.0, "drostje/bold-otter", "main").unwrap());
         delete_branch(&repository.0, "drostje/bold-otter").unwrap();
         let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn every_usable_worktree_git_knows_is_listed_with_its_branch() {
+        use super::{LinkedWorktree, inspect_worktree, list_worktrees};
+        let repository = TempRepository::new();
+        let data = std::env::temp_dir().join(format!("drostje-wt-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&data).unwrap();
+        let data = fs::canonicalize(&data).unwrap();
+        let named = data.join("feature dir");
+        let detached = data.join("detached");
+        let gone = data.join("gone");
+        git(
+            &repository.0,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature",
+                named.to_str().unwrap(),
+            ],
+        );
+        git(
+            &repository.0,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                detached.to_str().unwrap(),
+            ],
+        );
+        git(
+            &repository.0,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "gone",
+                gone.to_str().unwrap(),
+            ],
+        );
+        fs::remove_dir_all(&gone).unwrap();
+
+        let listed = list_worktrees(&repository.0).unwrap();
+        assert_eq!(
+            listed,
+            vec![
+                LinkedWorktree {
+                    path: fs::canonicalize(&repository.0).unwrap(),
+                    branch: Some("main".into()),
+                },
+                LinkedWorktree {
+                    path: detached.clone(),
+                    branch: None,
+                },
+                LinkedWorktree {
+                    path: named.clone(),
+                    branch: Some("feature".into()),
+                },
+            ],
+            "a missing worktree directory is not offered"
+        );
+        assert_eq!(list_worktrees(&named).unwrap(), listed);
+
+        fs::write(named.join("scratch.txt"), "untracked\n").unwrap();
+        let status = inspect_worktree(&repository.0, &named, "feature", None).unwrap();
+        assert!(status.exists && !status.clean && !status.merged);
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_worktree_listing_in_an_unknown_shape_is_an_error() {
+        assert!(super::parse_worktree_list("HEAD abc\0branch refs/heads/x\0\0").is_err());
+        assert_eq!(super::parse_worktree_list("").unwrap(), Vec::new());
     }
 
     fn git_output(root: &Path, args: &[&str]) -> String {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::worktrees::{self as naming, Removal};
+use std::{path::Path, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WorkingTree {
@@ -49,6 +50,41 @@ pub enum RemovalFailure {
 }
 
 pub(super) type WorktreeGate = Arc<smol::lock::Mutex<()>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherWorktree {
+    pub path: PathBuf,
+    pub name: String,
+    pub branch: Option<String>,
+}
+
+pub(super) struct LinkedListing {
+    started: Instant,
+    result: Result<Vec<platform::LinkedWorktree>, String>,
+}
+
+fn other_worktrees(
+    listed: &[platform::LinkedWorktree],
+    root: &Path,
+    recorded: &[&Worktree],
+) -> Vec<OtherWorktree> {
+    let names = naming::folder_names(listed.iter().map(|linked| linked.path.as_path()));
+    listed
+        .iter()
+        .zip(names)
+        .filter(|(linked, _)| {
+            linked.path != root
+                && !recorded
+                    .iter()
+                    .any(|worktree| worktree.is_live() && worktree.path == linked.path)
+        })
+        .map(|(linked, name)| OtherWorktree {
+            path: linked.path.clone(),
+            name,
+            branch: linked.branch.clone(),
+        })
+        .collect()
+}
 
 pub(super) struct WorktreePlan {
     gate: WorktreeGate,
@@ -101,6 +137,7 @@ impl WorktreePlan {
             created_by,
             created_at: platform::now(),
             removed_at: None,
+            adopted: false,
         })
     }
 }
@@ -555,7 +592,10 @@ impl AppState {
             .find(|thread| thread.id == thread_id)
             .and_then(|thread| self.thread_worktree(thread))
             .filter(|worktree| {
-                worktree.is_live() && !worktree.named && worktree.created_by == thread_id
+                worktree.is_live()
+                    && !worktree.adopted
+                    && !worktree.named
+                    && worktree.created_by == thread_id
             })
             .cloned()
         else {
@@ -660,6 +700,131 @@ impl AppState {
         .detach();
     }
 
+    pub fn refresh_other_worktrees(&mut self, project: ProjectId) {
+        let Some(root) = self
+            .snapshot
+            .projects
+            .iter()
+            .find(|candidate| candidate.id == project && !candidate.archived)
+            .map(|project| project.root.clone())
+        else {
+            return;
+        };
+        let sender = self.events.clone();
+        smol::spawn(async move {
+            let started = Instant::now();
+            let result = smol::unblock(move || {
+                platform::list_worktrees(&root).map_err(|error| format!("{error:#}"))
+            })
+            .await;
+            let _ = sender
+                .send(AppEvent::WorktreesListed(project, started, result))
+                .await;
+        })
+        .detach();
+    }
+
+    pub(super) fn worktrees_listed(
+        &mut self,
+        project: ProjectId,
+        started: Instant,
+        result: Result<Vec<platform::LinkedWorktree>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .linked_worktrees
+            .get(&project)
+            .is_some_and(|listing| listing.started > started)
+        {
+            return;
+        }
+        self.linked_worktrees
+            .insert(project, LinkedListing { started, result });
+        cx.emit(PresentationChange::Projects);
+    }
+
+    pub fn other_worktrees(
+        &self,
+        project: ProjectId,
+    ) -> Option<Result<Vec<OtherWorktree>, String>> {
+        let root = &self
+            .snapshot
+            .projects
+            .iter()
+            .find(|candidate| candidate.id == project)?
+            .root;
+        let recorded: Vec<&Worktree> = self
+            .snapshot
+            .worktrees
+            .iter()
+            .filter(|worktree| worktree.project_id == project)
+            .collect();
+        Some(
+            self.linked_worktrees
+                .get(&project)?
+                .result
+                .as_ref()
+                .map(|listed| other_worktrees(listed, root, &recorded))
+                .map_err(Clone::clone),
+        )
+    }
+
+    pub fn new_conversation_in_other_worktree(&mut self, path: &Path) -> Result<()> {
+        if let Some(reason) = self.mutable_project_reason() {
+            anyhow::bail!(reason);
+        }
+        anyhow::ensure!(
+            !self.worktree_request_pending(),
+            "A worktree operation is in progress."
+        );
+        let project = self.project().context("Select a project")?.clone();
+        let other = self
+            .other_worktrees(project.id)
+            .and_then(Result::ok)
+            .and_then(|others| others.into_iter().find(|other| other.path == path))
+            .with_context(|| format!("Git no longer lists a worktree at {}", path.display()))?;
+        let thread_id = Uuid::new_v4();
+        let branch = other.branch.clone().unwrap_or_default();
+        let worktree = match self
+            .snapshot
+            .worktrees
+            .iter()
+            .find(|worktree| worktree.path == other.path)
+        {
+            Some(known) if known.adopted => Worktree {
+                branch,
+                removed_at: None,
+                ..known.clone()
+            },
+            Some(known) => anyhow::bail!(
+                "DROSTJE removed its worktree {} from {} before and cannot reuse that directory.",
+                known.codename,
+                path.display()
+            ),
+            None => Worktree {
+                id: Uuid::new_v4(),
+                project_id: project.id,
+                path: other.path,
+                codename: other.name,
+                branch,
+                base: String::new(),
+                named: true,
+                created_by: thread_id,
+                created_at: platform::now(),
+                removed_at: None,
+                adopted: true,
+            },
+        };
+        let worktree_id = worktree.id;
+        self.worktree_heads.insert(worktree_id, other.branch);
+        self.save_worktree(worktree);
+        let thread = self.build_conversation(&project, None, thread_id, Some(worktree_id));
+        self.save_thread(thread);
+        self.register_thread_membership(thread_id, project.id, self.active_space)?;
+        self.select_thread(thread_id);
+        Ok(())
+    }
+
     pub fn archive_thread(&mut self, id: ThreadId) -> Result<()> {
         self.archive_thread_because(id, None)
     }
@@ -712,11 +877,25 @@ impl AppState {
         for id in live {
             self.refresh_worktree_head(id);
         }
+        let projects: Vec<_> = self
+            .snapshot
+            .projects
+            .iter()
+            .filter(|project| !project.archived)
+            .map(|project| project.id)
+            .collect();
+        for project in projects {
+            self.refresh_other_worktrees(project);
+        }
         let candidates: Vec<_> = self
             .snapshot
             .worktrees
             .iter()
-            .filter(|worktree| worktree.is_live() && !self.worktree_has_live_threads(worktree.id))
+            .filter(|worktree| {
+                worktree.is_live()
+                    && !worktree.adopted
+                    && !self.worktree_has_live_threads(worktree.id)
+            })
             .map(|worktree| worktree.id)
             .collect();
         for id in candidates {
@@ -728,7 +907,11 @@ impl AppState {
         if self.shutting_down || self.storage_error.is_some() {
             return;
         }
-        let Some(worktree) = self.worktree(id).filter(|w| w.is_live()).cloned() else {
+        let Some(worktree) = self
+            .worktree(id)
+            .filter(|w| w.is_live() && !w.adopted)
+            .cloned()
+        else {
             return;
         };
         let Some(root) = self
@@ -746,8 +929,13 @@ impl AppState {
         let sender = self.events.clone();
         smol::spawn(async move {
             let result = smol::unblock(move || {
-                platform::inspect_worktree(&root, &worktree.path, &worktree.branch, &worktree.base)
-                    .map_err(|error| format!("{error:#}"))
+                platform::inspect_worktree(
+                    &root,
+                    &worktree.path,
+                    &worktree.branch,
+                    worktree.merge_base(),
+                )
+                .map_err(|error| format!("{error:#}"))
             })
             .await;
             let _ = sender.send(AppEvent::WorktreeInspected(id, result)).await;
@@ -765,7 +953,11 @@ impl AppState {
         if self.shutting_down || self.storage_error.is_some() {
             return;
         }
-        let Some(worktree) = self.worktree(id).filter(|w| w.is_live()).cloned() else {
+        let Some(worktree) = self
+            .worktree(id)
+            .filter(|w| w.is_live() && !w.adopted)
+            .cloned()
+        else {
             return;
         };
         if self.worktree_has_live_threads(id) || self.worktree_request_pending() {
@@ -873,7 +1065,7 @@ impl AppState {
                     &root,
                     &worktree.path,
                     &worktree.branch,
-                    &worktree.base,
+                    worktree.merge_base(),
                 )
                 .map_err(other)?;
                 if status.exists {

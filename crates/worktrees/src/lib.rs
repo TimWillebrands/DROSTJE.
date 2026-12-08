@@ -92,6 +92,31 @@ pub fn worktree_dir(data_dir: &Path, project_root: &Path, codename: &str) -> Pat
     data_dir.join("worktrees").join(project).join(codename)
 }
 
+pub fn folder_names<'a>(paths: impl IntoIterator<Item = &'a Path> + Clone) -> Vec<String> {
+    let tail = |path: &Path, depth: usize| {
+        let parts: Vec<_> = path
+            .components()
+            .rev()
+            .take(depth)
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        parts.into_iter().rev().collect::<Vec<_>>().join("/")
+    };
+    paths
+        .clone()
+        .into_iter()
+        .map(|path| {
+            let name = tail(path, 1);
+            let shared = paths
+                .clone()
+                .into_iter()
+                .filter(|other| tail(other, 1) == name)
+                .count();
+            if shared > 1 { tail(path, 2) } else { name }
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Removal {
     Remove,
@@ -119,6 +144,25 @@ pub fn removal_decision(status: &WorktreeStatus, branch: &str) -> Removal {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn folder_names_add_the_parent_only_when_two_folders_share_a_name() {
+        let paths = [
+            Path::new("/dev/worktrees/CootjePlatform/2555"),
+            Path::new("/dev/worktrees/CootjePlatform/brave-nutmeg/CootjePlatform"),
+            Path::new("/dev/CootjePlatform"),
+            Path::new("/.t3/worktrees/Cootje%20Platform/t3code-20f55733"),
+        ];
+        assert_eq!(
+            folder_names(paths),
+            [
+                "2555",
+                "brave-nutmeg/CootjePlatform",
+                "dev/CootjePlatform",
+                "t3code-20f55733"
+            ]
+        );
+    }
 
     #[test]
     fn codenames_are_deterministic_two_word_names() {

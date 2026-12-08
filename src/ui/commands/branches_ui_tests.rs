@@ -441,3 +441,130 @@ fn the_workspace_menu_offers_removing_any_worktree(cx: &mut TestAppContext) {
             })
     }));
 }
+
+#[gpui_kit::test]
+fn the_workspace_menu_adopts_a_worktree_drostje_did_not_create_and_never_cleans_it_up(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open(cx);
+    let first = cx.read(|cx| fixture.state.read(cx).selected_thread.unwrap());
+    let outside = fixture.dir.join("outside");
+    git(
+        &fixture.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "outside",
+            outside.to_str().unwrap(),
+        ],
+    );
+    let outside = fs::canonicalize(outside).unwrap();
+    let listed = |path: PathBuf| {
+        let project = fixture.project;
+        move |state: &AppState| {
+            state
+                .other_worktrees(project)
+                .and_then(Result::ok)
+                .is_some_and(|others| others.iter().any(|other| other.path == path))
+        }
+    };
+
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("composer-workspace-picker", cx);
+    })
+    .unwrap();
+    wait(
+        cx,
+        &fixture,
+        "opening the menu to list the new worktree",
+        listed(outside.clone()),
+    );
+    cx.simulate_keystrokes(fixture.window, "escape");
+    wait(cx, &fixture, "the menu to close", |_| true);
+
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("composer-workspace-picker", cx);
+    })
+    .unwrap();
+    wait(cx, &fixture, "the workspace menu", |_| true);
+    for _ in 0..4 {
+        if visible(cx, &fixture, "submenu") {
+            break;
+        }
+        cx.simulate_keystrokes(fixture.window, "down");
+        wait(cx, &fixture, "the next menu item", |_| true);
+    }
+    assert!(
+        visible(cx, &fixture, "submenu"),
+        "Other worktrees is reachable with down"
+    );
+    cx.simulate_keystrokes(fixture.window, "enter");
+    wait(cx, &fixture, "the other worktrees", |_| true);
+    cx.simulate_keystrokes(fixture.window, "enter");
+    wait(
+        cx,
+        &fixture,
+        "a conversation in the outside worktree",
+        |state| {
+            state.conversation_thread().is_some_and(|thread| {
+                thread.id != first
+                    && state
+                        .thread_worktree(thread)
+                        .is_some_and(|worktree| worktree.path == outside)
+            })
+        },
+    );
+    let (thread, worktree) = cx.read(|cx| {
+        let state = fixture.state.read(cx);
+        let thread = state.conversation_thread().unwrap();
+        (thread.id, state.thread_worktree(thread).unwrap().clone())
+    });
+    assert!(worktree.adopted && worktree.named);
+    assert_eq!(worktree.codename, "outside");
+    assert_eq!(
+        cx.read(|cx| fixture.state.read(cx).worktree_branch_label(&worktree)),
+        "outside"
+    );
+    assert!(
+        cx.read(|cx| !listed(outside.clone())(fixture.state.read(cx))),
+        "an adopted worktree joins the inline list instead"
+    );
+
+    fixture
+        .state
+        .update(cx, |state, _| state.archive_thread(thread))
+        .unwrap();
+    wait(cx, &fixture, "the archive to settle", |_| true);
+    std::thread::sleep(Duration::from_millis(200));
+    wait(cx, &fixture, "any cleanup to run", |_| true);
+    assert!(
+        outside.is_dir(),
+        "archiving its last conversation never removes an adopted worktree"
+    );
+    assert!(cx.read(|cx| {
+        fixture
+            .state
+            .read(cx)
+            .worktree(worktree.id)
+            .unwrap()
+            .is_live()
+    }));
+
+    fixture
+        .state
+        .update(cx, |state, _| state.remove_worktree(worktree.id, false))
+        .unwrap();
+    wait(cx, &fixture, "the removal", |state| {
+        !state.worktree_request_pending()
+    });
+    assert!(!outside.exists());
+    assert_eq!(
+        git(&fixture.root, &["branch", "--list", "outside"]),
+        "outside",
+        "removing an adopted worktree keeps its branch even when it is merged"
+    );
+}

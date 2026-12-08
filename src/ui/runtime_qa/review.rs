@@ -21,6 +21,7 @@ async fn review_sidebar_shows_tracker_failures_and_review_threads(cx: &mut TestA
                 created_by: Uuid::new_v4(),
                 created_at: platform::now(),
                 removed_at: None,
+                adopted: false,
             });
             state.new_conversation_in_workspace(Some(id)).unwrap();
             let mut thread = state.thread().unwrap().clone();

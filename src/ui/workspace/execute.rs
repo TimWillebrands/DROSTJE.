@@ -70,6 +70,25 @@ impl Workspace {
         }
     }
 
+    pub(in crate::ui) fn open_conversation_in_other_worktree(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let created = self.state.update(cx, |state, cx| {
+            let result = state.new_conversation_in_other_worktree(path);
+            if let Err(error) = &result {
+                state.notice(crate::app::NoticeLevel::Error, format!("{error:#}"));
+            }
+            cx.notify();
+            result.is_ok()
+        });
+        if created {
+            self.focus_region(Region::Thread, window, cx);
+        }
+    }
+
     pub(in crate::ui) fn confirm_remove_worktree(
         &mut self,
         worktree: uuid::Uuid,

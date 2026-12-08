@@ -191,13 +191,21 @@ impl SurfaceContent {
         let pending = self.request.is_some();
         match state.worktree(id) {
             Some(worktree) => {
+                let branch = match worktree.merge_base() {
+                    Some(base) => format!(
+                        "Its branch {} is deleted only when it is merged into {base}.",
+                        worktree.branch
+                    ),
+                    None => format!(
+                        "DROSTJE did not create it, so its branch ({}) is kept.",
+                        state.worktree_branch_label(worktree)
+                    ),
+                };
                 body = body
                             .child(format!(
-                                "Remove worktree {} at {}? Its branch {} is deleted only when it is merged into {}. Conversations in it stay in history but cannot continue; terminals opened in it keep running.",
+                                "Remove worktree {} at {}? {branch} Conversations in it stay in history but cannot continue; terminals opened in it keep running.",
                                 worktree.codename,
                                 worktree.path.display(),
-                                worktree.branch,
-                                worktree.base
                             ))
                             .when(self.force, |view| {
                                 view.child(

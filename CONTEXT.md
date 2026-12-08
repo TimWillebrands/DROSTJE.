@@ -16,7 +16,7 @@ Use these terms, spelled this way, in UI strings, the palette, menus, tooltips, 
 | **Run** | The Factory-side work a Launch starts, followed through its event file. |
 | **Attempt** | The Factory attempt a Launch is linked to (`FactoryLaunch::attempt_id`). |
 | **Task** | One unit of work inside a Run, as Factory reports it (`TaskSnapshot`). |
-| **Worktree** | A Git worktree DROSTJE created for Conversations, on its own `drostje/<name>` branch. |
+| **Worktree** | A Git worktree, other than the Project root, that Conversations run in. DROSTJE creates its own on a `drostje/<name>` branch, renames that branch after the first title and cleans the worktree up once it is merged and unused. An *adopted* Worktree was made outside DROSTJE and opened from **Other worktrees**; DROSTJE removes it only when the user asks and always keeps its branch. |
 | **Host** | A remote machine that runs Conversations, reached through the SEINTJE relay. |
 | **Phone** | An Android device paired with a QR code that follows Spaces, Threads and the opened Conversation and can send it prompts, over an ntfy server with end-to-end encryption. Questions from the agent are answered on the computer. |
 | **Region** | A keyboard focus area of the workspace: Projects or Thread. |

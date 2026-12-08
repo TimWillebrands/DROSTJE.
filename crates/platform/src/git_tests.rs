@@ -496,7 +496,7 @@ fn worktree_inspection_takes_five_git_processes_instead_of_eight() {
     let created = create_worktree(&repository.0, &path, "drostje/amber-heron", "main").unwrap();
 
     let (status, count) = spawns(|| {
-        inspect_worktree(&repository.0, &created, "drostje/amber-heron", "main").unwrap()
+        inspect_worktree(&repository.0, &created, "drostje/amber-heron", Some("main")).unwrap()
     });
     assert_eq!(count, 5);
     assert!(status.exists && status.clean && status.merged);
@@ -504,18 +504,20 @@ fn worktree_inspection_takes_five_git_processes_instead_of_eight() {
 
     fs::write(created.join("scratch.txt"), "untracked\n").unwrap();
     commit(&created, "ahead");
-    let status = inspect_worktree(&repository.0, &created, "drostje/amber-heron", "main").unwrap();
+    let status =
+        inspect_worktree(&repository.0, &created, "drostje/amber-heron", Some("main")).unwrap();
     assert!(!status.clean && !status.merged);
 
     run(&created, &["checkout", "-q", "--detach"]);
-    let status = inspect_worktree(&repository.0, &created, "drostje/amber-heron", "main").unwrap();
+    let status =
+        inspect_worktree(&repository.0, &created, "drostje/amber-heron", Some("main")).unwrap();
     assert_eq!(status.head_branch, None);
 
     let error = rendered(inspect_worktree(
         &repository.0,
         &created,
         "drostje/amber-heron",
-        "nope",
+        Some("nope"),
     ))
     .unwrap_err();
     assert_eq!(

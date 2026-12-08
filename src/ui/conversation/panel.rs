@@ -901,10 +901,33 @@ fn workspace_menu(
         return menu;
     };
     let state = workspace.read(cx).state.read(cx);
+    let Some(project) = state
+        .snapshot
+        .threads
+        .iter()
+        .find(|candidate| candidate.id == thread)
+        .map(|thread| thread.project_id)
+    else {
+        return menu;
+    };
     let entries = workspace_entries(state, thread);
     let blocked = state
         .worktree_request_pending()
         .then_some("A worktree operation is in progress");
+    let others = other_worktree_items(state.other_worktrees(project), blocked);
+    let commands = [Command::NewConversationInWorktree, Command::SwitchBranch]
+        .map(|command| (command, command.disabled_reason(state)));
+    let removable: Vec<(uuid::Uuid, String, Option<String>)> = entries
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.worktree?;
+            Some((
+                id,
+                entry.label.clone(),
+                state.remove_worktree_reason_for(id),
+            ))
+        })
+        .collect();
     menu = menu.label("New conversation in");
     for entry in &entries {
         let target = entry.worktree;
@@ -923,9 +946,12 @@ fn workspace_menu(
             }),
         );
     }
+    let others_owner = owner.clone();
+    menu = menu.submenu("Other worktrees", window, cx, move |menu, _, _| {
+        other_worktrees_menu(menu, &others, &others_owner)
+    });
     menu = menu.separator();
-    for command in [Command::NewConversationInWorktree, Command::SwitchBranch] {
-        let reason = command.disabled_reason(state);
+    for (command, reason) in commands {
         menu = menu.item(
             PopupMenuItem::new(match &reason {
                 Some(reason) => format!("{} — {reason}", command.label()),
@@ -935,17 +961,6 @@ fn workspace_menu(
             .disabled(reason.is_some()),
         );
     }
-    let removable: Vec<(uuid::Uuid, String, Option<String>)> = entries
-        .iter()
-        .filter_map(|entry| {
-            let id = entry.worktree?;
-            Some((
-                id,
-                entry.label.clone(),
-                state.remove_worktree_reason_for(id),
-            ))
-        })
-        .collect();
     if removable.is_empty() {
         return menu;
     }
@@ -970,6 +985,74 @@ fn workspace_menu(
             }
             menu
         })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct OtherWorktreeItem {
+    label: String,
+    target: Option<std::path::PathBuf>,
+}
+
+fn other_worktree_items(
+    others: Option<Result<Vec<crate::app::OtherWorktree>, String>>,
+    blocked: Option<&str>,
+) -> Vec<OtherWorktreeItem> {
+    let status = |label: String| {
+        vec![OtherWorktreeItem {
+            label,
+            target: None,
+        }]
+    };
+    match others {
+        None => status("Reading worktrees…".into()),
+        Some(Err(error)) => status(format!("Worktrees unavailable: {error}")),
+        Some(Ok(others)) if others.is_empty() => {
+            status("No other worktrees in this repository".into())
+        }
+        Some(Ok(others)) => others
+            .into_iter()
+            .map(|other| {
+                let label = format!(
+                    "{} · {}",
+                    other.name,
+                    other.branch.as_deref().unwrap_or("detached")
+                );
+                match blocked {
+                    Some(reason) => OtherWorktreeItem {
+                        label: format!("{label} — {reason}"),
+                        target: None,
+                    },
+                    None => OtherWorktreeItem {
+                        label,
+                        target: Some(other.path),
+                    },
+                }
+            })
+            .collect(),
+    }
+}
+
+fn other_worktrees_menu(
+    mut menu: gpui_kit::component::menu::PopupMenu,
+    items: &[OtherWorktreeItem],
+    owner: &WeakEntity<Workspace>,
+) -> gpui_kit::component::menu::PopupMenu {
+    for item in items {
+        let owner = owner.clone();
+        let target = item.target.clone();
+        menu = menu.item(
+            PopupMenuItem::new(item.label.clone())
+                .disabled(target.is_none())
+                .on_click(move |_, window, cx| {
+                    if let Some(path) = &target {
+                        let _ = owner.update(cx, |workspace, cx| {
+                            workspace.open_conversation_in_other_worktree(path, window, cx)
+                        });
+                    }
+                }),
+        );
+    }
+    menu
 }
 
 fn workspace_controls(
@@ -1059,6 +1142,19 @@ fn workspace_controls(
                     })
                     .dropdown_menu(move |menu, window, cx| {
                         workspace_menu(menu, &menu_owner, thread_id, window, cx)
+                    })
+                    .on_open_change({
+                        let owner = owner.clone();
+                        let project = thread.project_id;
+                        move |open, _, cx| {
+                            if !*open {
+                                return;
+                            }
+                            if let Some(workspace) = owner.upgrade() {
+                                let state = workspace.read(cx).state.clone();
+                                state.update(cx, |state, _| state.refresh_other_worktrees(project));
+                            }
+                        }
                     }),
             ),
         )
@@ -1096,4 +1192,78 @@ fn workspace_controls(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod other_worktree_tests {
+    use super::{OtherWorktreeItem, other_worktree_items};
+    use crate::app::OtherWorktree;
+    use std::path::PathBuf;
+
+    fn status(label: &str) -> Vec<OtherWorktreeItem> {
+        vec![OtherWorktreeItem {
+            label: label.into(),
+            target: None,
+        }]
+    }
+
+    #[test]
+    fn the_other_worktrees_submenu_says_why_nothing_can_be_chosen() {
+        assert_eq!(
+            other_worktree_items(None, None),
+            status("Reading worktrees…")
+        );
+        assert_eq!(
+            other_worktree_items(Some(Err("Git worktree list: boom".into())), None),
+            status("Worktrees unavailable: Git worktree list: boom")
+        );
+        assert_eq!(
+            other_worktree_items(Some(Ok(Vec::new())), None),
+            status("No other worktrees in this repository")
+        );
+    }
+
+    #[test]
+    fn other_worktrees_are_offered_by_folder_and_branch_unless_an_operation_blocks_them() {
+        let others = || {
+            Some(Ok(vec![
+                OtherWorktree {
+                    path: PathBuf::from("/dev/worktrees/2555"),
+                    name: "2555".into(),
+                    branch: Some("2555-skip".into()),
+                },
+                OtherWorktree {
+                    path: PathBuf::from("/dev/proto"),
+                    name: "proto".into(),
+                    branch: None,
+                },
+            ]))
+        };
+        assert_eq!(
+            other_worktree_items(others(), None),
+            vec![
+                OtherWorktreeItem {
+                    label: "2555 · 2555-skip".into(),
+                    target: Some(PathBuf::from("/dev/worktrees/2555")),
+                },
+                OtherWorktreeItem {
+                    label: "proto · detached".into(),
+                    target: Some(PathBuf::from("/dev/proto")),
+                },
+            ]
+        );
+        assert_eq!(
+            other_worktree_items(others(), Some("A worktree operation is in progress")),
+            vec![
+                OtherWorktreeItem {
+                    label: "2555 · 2555-skip — A worktree operation is in progress".into(),
+                    target: None,
+                },
+                OtherWorktreeItem {
+                    label: "proto · detached — A worktree operation is in progress".into(),
+                    target: None,
+                },
+            ]
+        );
+    }
 }
