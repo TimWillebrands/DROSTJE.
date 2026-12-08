@@ -542,10 +542,8 @@ mod tests {
 
     #[test]
     fn unreachable_server_means_no_title() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let host = listener.local_addr().unwrap().to_string();
-        drop(listener);
-        assert_eq!(generate_ollama(&TITLE, &host, None, "Hello").unwrap(), None);
+        let host = "127.0.0.1:0";
+        assert_eq!(generate_ollama(&TITLE, host, None, "Hello").unwrap(), None);
     }
 
     #[test]
@@ -654,10 +652,8 @@ mod tests {
 
     #[test]
     fn unreachable_ollama_cannot_list_models() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let host = listener.local_addr().unwrap().to_string();
-        drop(listener);
-        let error = ollama_models(&host).unwrap_err();
+        let host = "127.0.0.1:0";
+        let error = ollama_models(host).unwrap_err();
         assert!(format!("{error:#}").starts_with(&format!("Ollama is not running at {host}")));
     }
 

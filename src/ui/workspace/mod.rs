@@ -36,6 +36,7 @@ use browser::{Browsers, browser_of};
 use gpui_kit::{
     component::{
         ActiveTheme, IconName, Sizable, TITLE_BAR_HEIGHT, TitleBar, WindowExt,
+        breadcrumb::{Breadcrumb, BreadcrumbItem},
         button::{Button, ButtonVariants},
         dialog::DialogButtonProps,
         dock::{
@@ -48,6 +49,7 @@ use gpui_kit::{
         menu::{PopupMenu, PopupMenuItem},
         notification::Notification,
         shimmer::ShimmerText,
+        tooltip::Tooltip,
         v_flex,
     },
     prelude::FluentBuilder,
@@ -195,7 +197,7 @@ pub struct Workspace {
     background_worktree_request: Option<uuid::Uuid>,
     pub(super) commit_panel_thread: Option<ThreadId>,
     pub(super) theme_editor: Option<Entity<crate::ui::theme::editor::ThemeEditor>>,
-    agent_activity: BTreeMap<ThreadId, crate::ui::network::agents::Follow>,
+    subagent_follow: BTreeMap<ThreadId, crate::ui::network::Follow>,
     pub(super) editor: Option<Entity<crate::ui::conversation::editor::PromptEditor>>,
     pub(super) editor_selection: Option<crate::model::DraftKey>,
     pending_prompt_focus: Option<(ThreadId, FocusHandle)>,
@@ -350,7 +352,7 @@ impl Workspace {
             background_worktree_request: None,
             commit_panel_thread: None,
             theme_editor: None,
-            agent_activity: BTreeMap::new(),
+            subagent_follow: BTreeMap::new(),
             layout_save: None,
             presented_space,
             preparing_space_change: false,
@@ -453,6 +455,7 @@ impl Workspace {
                 workspace.post_desktop_alerts(window, cx);
                 workspace.sync_selection_panels(window, cx);
                 workspace.sync_visible_threads(cx);
+                workspace.sync_open_subagent_follows(cx);
                 cx.notify();
             },
         ));
@@ -462,8 +465,9 @@ impl Workspace {
             |workspace, _, event: &PresentationChange, window, cx| {
                 workspace.state_revision += 1;
                 workspace.post_desktop_alerts(window, cx);
-                if let PresentationChange::Thread(id) = *event {
-                    workspace.sync_agent_activity(id, cx);
+                if let PresentationChange::Thread(id) | PresentationChange::Transcript(id) = *event
+                {
+                    workspace.sync_subagent_follow(id, cx);
                 }
                 match *event {
                     PresentationChange::Selection => {

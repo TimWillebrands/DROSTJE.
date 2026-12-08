@@ -302,7 +302,7 @@ impl Workspace {
             &open,
             &state.active_threads,
             &mut self.changes_lists.borrow_mut(),
-            &mut self.agent_activity,
+            &mut self.subagent_follow,
             &mut self.expanded,
         );
         self.released_open_threads = open;
@@ -524,7 +524,7 @@ fn release_closed_thread_state<V>(
     open: &[ThreadId],
     running: &std::collections::HashSet<ThreadId>,
     changes: &mut std::collections::HashMap<ThreadId, V>,
-    follows: &mut BTreeMap<ThreadId, crate::ui::network::agents::Follow>,
+    follows: &mut BTreeMap<ThreadId, crate::ui::network::Follow>,
     expanded: &mut std::collections::HashSet<String>,
 ) {
     changes.retain(|id, _| open.contains(id));
@@ -535,7 +535,7 @@ fn release_closed_thread_state<V>(
 #[cfg(test)]
 mod tests {
     use super::{disclosure_thread, release_closed_thread_state};
-    use crate::{model::ThreadId, ui::network::agents::Follow};
+    use crate::{model::ThreadId, ui::network::Follow};
     use std::collections::{BTreeMap, HashMap, HashSet};
 
     #[test]

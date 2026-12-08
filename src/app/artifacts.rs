@@ -285,6 +285,16 @@ impl AppState {
         }
     }
 
+    pub(super) fn artifact_turn_starting(&self, thread: ThreadId) -> Option<Uuid> {
+        let outbox = self.artifacts.outboxes.get(&thread)?;
+        outbox
+            .attempt
+            .as_ref()
+            .filter(|attempt| attempt.idle)
+            .map(|attempt| attempt.id)
+            .or(outbox.turn)
+    }
+
     pub(super) fn artifact_has_other_turn(&self, thread: ThreadId, settled: Uuid) -> bool {
         self.artifacts.outboxes.get(&thread).is_some_and(|outbox| {
             outbox.turn.is_some_and(|turn| turn != settled)
@@ -366,6 +376,7 @@ impl AppState {
             .map(|queued| harness::PeerMessage {
                 reply_to: None,
                 expect_reply: false,
+                report: None,
                 id: Uuid::new_v4(),
                 sender: queued.browser,
                 sender_name: queued.title.clone(),

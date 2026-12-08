@@ -16,6 +16,7 @@ pub enum AppEvent {
     Notice(WorkspaceNotice),
     HarnessDrained(async_channel::Sender<()>),
     WorktreeCreated(Uuid, Result<Box<Worktree>, String>),
+    SubagentWorktree(ProjectId, ThreadId, Result<Box<Worktree>, String>),
     WorktreeRenamed(WorktreeId, Result<String, String>),
     WorktreeInspected(WorktreeId, Result<platform::WorktreeStatus, String>),
     WorktreeRemoved(Option<Uuid>, WorktreeId, Result<bool, RemovalFailure>),
@@ -176,6 +177,7 @@ impl AppState {
                     }
                     return;
                 }
+                let mut start_failed = None;
                 match (
                     self.conversations
                         .get_mut(&id)
@@ -187,12 +189,18 @@ impl AppState {
                     }
                     (Some(session), Err(error)) => {
                         session.state = ConversationState::Failed;
+                        if std::mem::take(&mut session.auto_dispatch) {
+                            start_failed = Some(error.clone());
+                        }
                         session.error = Some(error);
                     }
                     (None, Ok(handle)) => {
                         let _ = handle.commands.try_send(ConversationCommand::Close);
                     }
                     (None, Err(_)) => {}
+                }
+                if let Some(error) = start_failed {
+                    self.subagent_start_failed(id, &error);
                 }
                 self.sync_network();
                 cx.emit(PresentationChange::Projects);
@@ -237,6 +245,10 @@ impl AppState {
             }
             AppEvent::WorktreeCreated(request, result) => {
                 self.worktree_created(request, result, cx)
+            }
+            AppEvent::SubagentWorktree(project, child, result) => {
+                self.subagent_worktree_created(project, child, result);
+                cx.emit(PresentationChange::Projects);
             }
             AppEvent::WorktreeRenamed(id, result) => self.worktree_renamed(id, result, cx),
             AppEvent::WorktreeInspected(id, result) => self.worktree_inspected(id, result, cx),

@@ -724,6 +724,12 @@ impl Workspace {
                 });
                 return;
             }
+            BrowserToolOperation::Subagents { token, action } => {
+                self.state.update(cx, |state, _| {
+                    state.subagent_tool(thread, token, action, reply)
+                });
+                return;
+            }
             BrowserToolOperation::ShowArtifact {
                 path,
                 title,
@@ -922,5 +928,206 @@ mod tests {
             !legacy.answered,
             "older layouts restore their artifacts open"
         );
+    }
+}
+
+#[cfg(all(test, feature = "runtime-qa"))]
+mod subagents_tool_tests {
+    use super::{BrowserToolOperation, BrowserToolRequest, Workspace};
+    use crate::{
+        app::{AppState, Bootstrap},
+        model::{Project, ProjectDefaults},
+        network::subagents::{Action, MAX_RUNNING},
+        platform,
+        store::Store,
+        ui::workspace::WorkspaceRoot,
+    };
+    use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, component::Root};
+    use serde_json::{Value, json};
+    use std::path::Path;
+    use uuid::Uuid;
+
+    fn git(root: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=DROSTJE test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} in the fixture");
+    }
+
+    fn call(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        workspace: &Entity<Workspace>,
+        thread: Uuid,
+        token: Uuid,
+        action: Action,
+    ) -> Result<Value, String> {
+        let (reply, response) = std::sync::mpsc::channel();
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.browser_tool(
+                    BrowserToolRequest {
+                        thread,
+                        operation: BrowserToolOperation::Subagents { token, action },
+                        reply,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap();
+        response
+            .try_recv()
+            .expect("the subagents tool replies without waiting for a runtime")
+    }
+
+    #[gpui_kit::test]
+    fn a_subagents_tool_call_reaches_the_app_and_replies(cx: &mut TestAppContext) {
+        cx.dispatcher.allow_parking();
+        let directory =
+            std::env::temp_dir().join(format!("drostje-subagents-tool-{}", Uuid::new_v4()));
+        let root = directory.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(root.join("notes.txt"), "before\n").unwrap();
+        git(&root, &["add", "notes.txt"]);
+        git(&root, &["commit", "--quiet", "-m", "init"]);
+        let store = Store::open(directory.join("data")).unwrap();
+        let project = Project {
+            id: Uuid::new_v4(),
+            name: "Subagents tool".into(),
+            root: root.clone(),
+            archived: false,
+            defaults: ProjectDefaults::default(),
+        };
+        let project_id = project.id;
+        smol::block_on(store.save_project(project)).unwrap();
+        let missing = directory.join("missing");
+        let executables: serde_json::Map<String, Value> =
+            ["omp", "pi", "claude", "codex", "opencode", "nvim"]
+                .into_iter()
+                .map(|name| (name.to_owned(), json!(missing.join(name))))
+                .collect();
+        smol::block_on(store.set_setting("executables".into(), Value::Object(executables)))
+            .unwrap();
+        let snapshot = smol::block_on(store.snapshot()).unwrap();
+        let repositories = [(
+            project_id,
+            platform::inspect_repository(&root).map_err(|error| format!("{error:#}")),
+        )]
+        .into_iter()
+        .collect();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::initialize(None, Some(&directory), cx);
+            crate::ui::commands::bind_keys(cx);
+        });
+        let state = cx.new(|cx| {
+            AppState::new(
+                Bootstrap {
+                    data_dir: directory.join("data"),
+                    store,
+                    snapshot,
+                    diagnostics: Default::default(),
+                    repositories,
+                    browser_tools: None,
+                },
+                cx,
+            )
+        });
+        let mut workspace = None;
+        let mut runtime = None;
+        let window = cx.add_window(|window, cx| {
+            let owner = cx.new(|cx| Workspace::new(state.clone(), window, cx));
+            runtime = Some(state.update(cx, |state, _| {
+                state.select_project(project_id);
+                state.new_conversation("claude-code").unwrap();
+                let thread = state.selected_thread.unwrap();
+                state.ensure_conversation(thread);
+                state.selected_thread = None;
+                state.open_threads.clear();
+                (thread, state.conversations[&thread].generation)
+            }));
+            workspace = Some(owner.clone());
+            let content = cx.new(|_| WorkspaceRoot::new(owner));
+            Root::new(content, window, cx)
+        });
+        let window: AnyWindowHandle = window.into();
+        let workspace = workspace.unwrap();
+        let (thread, token) = runtime.unwrap();
+
+        let capabilities = call(
+            cx,
+            window,
+            &workspace,
+            thread,
+            token,
+            Action::Capabilities {},
+        )
+        .unwrap();
+        assert_eq!(capabilities["can_spawn"], false);
+        assert!(
+            capabilities["reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty()),
+            "{capabilities}"
+        );
+        assert_eq!(capabilities["max_running"], MAX_RUNNING);
+        assert_eq!(capabilities["running"], 0);
+        assert_eq!(capabilities["parent"]["harness"], "claude-code");
+        assert_eq!(capabilities["isolation"], json!(["shared", "worktree"]));
+
+        let listed = call(cx, window, &workspace, thread, token, Action::List {}).unwrap();
+        assert_eq!(listed, json!({"subagents": []}));
+
+        let stopped = call(
+            cx,
+            window,
+            &workspace,
+            thread,
+            token,
+            Action::Stop {
+                child: Uuid::new_v4(),
+            },
+        );
+        assert!(
+            stopped.is_err_and(|error| error.contains("is not one of your Subagents")),
+            "a stop names only the caller's own Subagents"
+        );
+
+        let stale = call(
+            cx,
+            window,
+            &workspace,
+            thread,
+            Uuid::new_v4(),
+            Action::List {},
+        );
+        assert_eq!(
+            stale,
+            Err("Tool capability no longer belongs to this Conversation runtime".into())
+        );
+        let unknown = call(
+            cx,
+            window,
+            &workspace,
+            Uuid::new_v4(),
+            token,
+            Action::List {},
+        );
+        assert_eq!(unknown, Err("Conversation no longer exists".into()));
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

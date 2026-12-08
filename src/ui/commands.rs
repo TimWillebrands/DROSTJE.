@@ -91,7 +91,10 @@ gpui_kit::actions!(
         ResumeNetworkDelivery,
         ShowNetworkMembers,
         ShowNetworkMessages,
-        ShowThreadAgents,
+        ShowSubagents,
+        OpenSubagent,
+        StopSubagent,
+        OpenParent,
         ToggleTaskList,
         ToggleBackgroundJobs,
         RefreshConversationDiff,
@@ -142,6 +145,7 @@ gpui_kit::actions!(
 );
 
 pub const RESTART_NEOVIM_LABEL: &str = "Restart Neovim";
+pub const SELECT_SUBAGENT_FIRST: &str = "Select a Subagent in the Agents tab first.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageCommand {
@@ -311,7 +315,10 @@ pub enum Command {
     ResumeNetworkDelivery,
     ShowNetworkMembers,
     ShowNetworkMessages,
-    ShowThreadAgents,
+    ShowSubagents,
+    OpenSubagent,
+    StopSubagent,
+    OpenParent,
     ToggleTaskList,
     ToggleBackgroundJobs,
     RefreshConversationDiff,
@@ -331,7 +338,7 @@ pub enum Command {
     InsertSlashCommand,
 }
 impl Command {
-    pub const ALL: [Self; 93] = [
+    pub const ALL: [Self; 96] = [
         Self::NewSpace,
         Self::RenameSpace,
         Self::DeleteSpace,
@@ -406,7 +413,10 @@ impl Command {
         Self::ResumeNetworkDelivery,
         Self::ShowNetworkMembers,
         Self::ShowNetworkMessages,
-        Self::ShowThreadAgents,
+        Self::ShowSubagents,
+        Self::OpenSubagent,
+        Self::StopSubagent,
+        Self::OpenParent,
         Self::ToggleTaskList,
         Self::ToggleBackgroundJobs,
         Self::RefreshConversationDiff,
@@ -503,7 +513,10 @@ impl Command {
             Self::ResumeNetworkDelivery => "Resume network delivery (allow automatic paid turns)",
             Self::ShowNetworkMembers => "Show network members",
             Self::ShowNetworkMessages => "Show network messages",
-            Self::ShowThreadAgents => "Show Thread agent activity",
+            Self::ShowSubagents => "Show Subagents",
+            Self::OpenSubagent => "Open Subagent",
+            Self::StopSubagent => "Stop Subagent",
+            Self::OpenParent => "Open parent Conversation",
             Self::ToggleTaskList => "Toggle task list",
             Self::ToggleBackgroundJobs => "Toggle background jobs",
             Self::RefreshConversationDiff => "Refresh conversation changes",
@@ -602,7 +615,10 @@ impl Command {
             Self::ResumeNetworkDelivery => Box::new(ResumeNetworkDelivery),
             Self::ShowNetworkMembers => Box::new(ShowNetworkMembers),
             Self::ShowNetworkMessages => Box::new(ShowNetworkMessages),
-            Self::ShowThreadAgents => Box::new(ShowThreadAgents),
+            Self::ShowSubagents => Box::new(ShowSubagents),
+            Self::OpenSubagent => Box::new(OpenSubagent),
+            Self::StopSubagent => Box::new(StopSubagent),
+            Self::OpenParent => Box::new(OpenParent),
             Self::ToggleTaskList => Box::new(ToggleTaskList),
             Self::ToggleBackgroundJobs => Box::new(ToggleBackgroundJobs),
             Self::RefreshConversationDiff => Box::new(RefreshConversationDiff),
@@ -792,7 +808,10 @@ impl Command {
             | Self::ToggleAgents
             | Self::ShowNetworkMembers
             | Self::ShowNetworkMessages
-            | Self::ShowThreadAgents
+            | Self::ShowSubagents
+            | Self::OpenSubagent
+            | Self::StopSubagent
+            | Self::OpenParent
             | Self::ToggleTaskList
             | Self::ToggleBackgroundJobs
             | Self::RefreshConversationDiff
@@ -822,6 +841,10 @@ impl Command {
             Self::ToggleReview | Self::RefreshReview | Self::OpenPullRequest => {
                 state.pull_request_reason()
             }
+            Self::OpenParent => state
+                .conversation_thread()
+                .and_then(|thread| state.open_parent_reason(thread.id)),
+            Self::OpenSubagent | Self::StopSubagent => Some(SELECT_SUBAGENT_FIRST.into()),
             Self::RefreshPullRequests => state.refresh_pull_requests_reason(),
             Self::PasteImage => {
                 state
@@ -883,6 +906,17 @@ impl Command {
                 |phone| state.remove_phone_reason(phone),
             ),
             Self::OpenChangeInNeovim => workspace.open_change_reason(cx),
+            Self::OpenSubagent | Self::StopSubagent if state.conversation_thread().is_none() => {
+                self.disabled_reason(state)
+            }
+            Self::OpenSubagent => workspace
+                .selected_subagent_row(cx)
+                .is_none()
+                .then(|| SELECT_SUBAGENT_FIRST.into()),
+            Self::StopSubagent => workspace.subagent_to_stop(cx).map_or_else(
+                || Some(SELECT_SUBAGENT_FIRST.into()),
+                |child| state.stop_subagent_reason(child),
+            ),
             Self::ToggleChangeReviewed => workspace.review_change_reason(cx),
             Self::WidenSidebar | Self::NarrowSidebar if state.thread().is_none() => {
                 Some("Select a thread first".into())
@@ -1119,6 +1153,7 @@ pub fn bind_keys(cx: &mut App) {
             Some("ProjectSearch && !Command && !PopupMenu && !Sheet && !Dialog"),
         ),
         KeyBinding::new("enter", OpenSelection, list),
+        KeyBinding::new("enter", OpenSubagent, Some("SubagentList > List")),
         KeyBinding::new("enter", OpenChangeInNeovim, changes),
         KeyBinding::new("o", OpenChangeInNeovim, changes),
         KeyBinding::new("s", ToggleChangesLayout, changes),
@@ -2385,8 +2420,17 @@ impl Render for Palette {
             .on_action(cx.listener(|this, _: &ShowNetworkMessages, w, cx| {
                 this.run(PaletteTarget::Command(Command::ShowNetworkMessages), w, cx)
             }))
-            .on_action(cx.listener(|this, _: &ShowThreadAgents, w, cx| {
-                this.run(PaletteTarget::Command(Command::ShowThreadAgents), w, cx)
+            .on_action(cx.listener(|this, _: &ShowSubagents, w, cx| {
+                this.run(PaletteTarget::Command(Command::ShowSubagents), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenSubagent, w, cx| {
+                this.run(PaletteTarget::Command(Command::OpenSubagent), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &StopSubagent, w, cx| {
+                this.run(PaletteTarget::Command(Command::StopSubagent), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenParent, w, cx| {
+                this.run(PaletteTarget::Command(Command::OpenParent), w, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleTaskList, w, cx| {
                 this.run(PaletteTarget::Command(Command::ToggleTaskList), w, cx)

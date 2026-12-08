@@ -238,6 +238,7 @@ mod tests {
         let peer = ContentBlock::PeerMessage(crate::harness::PeerMessage {
             reply_to: None,
             expect_reply: false,
+            report: None,
             id: uuid::Uuid::new_v4(),
             sender: uuid::Uuid::new_v4(),
             sender_name: "Reviewer".into(),

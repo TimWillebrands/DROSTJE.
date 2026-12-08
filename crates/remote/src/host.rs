@@ -635,6 +635,7 @@ impl Host {
                     thread,
                     network_token: runtime_generation,
                     remote: true,
+                    parent: None,
                 }),
             }))?;
             self.journal
@@ -1036,6 +1037,9 @@ impl Host {
                 runtime
                     .controls
                     .insert("context_usage".into(), event.clone());
+            }
+            ConversationEvent::UsageUpdated(_) => {
+                runtime.controls.insert("spend".into(), event.clone());
             }
             ConversationEvent::LimitsUpdated(_) => {
                 runtime.controls.insert("limits".into(), event.clone());
@@ -2211,6 +2215,33 @@ mod tests {
                 .unwrap_err()
                 .contains("disconnected")
         );
+    }
+
+    #[test]
+    fn reattaching_desktop_gets_the_latest_cumulative_spend_not_a_sum() {
+        let temp = Temp::new();
+        let (mut host, thread, _commands, _responses) = fixture(&temp.0);
+        let generation = host.runtimes[&thread].generation;
+        let spend = |input| harness::ConversationSpend {
+            tokens: harness::TokenSpend {
+                input,
+                output: 10,
+                ..Default::default()
+            },
+            coverage: harness::SpendCoverage::Complete,
+        };
+        for input in [100, 250] {
+            host.event(
+                thread,
+                generation,
+                ConversationEvent::UsageUpdated(spend(input)),
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            host.runtimes[&thread].controls.get("spend"),
+            Some(ConversationEvent::UsageUpdated(latest)) if *latest == spend(250)
+        ));
     }
 
     #[test]

@@ -2,7 +2,7 @@ use anyhow::Result;
 use drostje_model::{
     FactoryLaunch, FactorySourceKind, FactoryThreadConfig, ImageAttachment, IssueLink, ModelKey,
     Project, ProjectDefaults, PullRequestLink, PullRequestState, QueuedMessage, RemoteLocation,
-    Thread, ThreadKind, Worktree,
+    SubagentLink, SubagentOutcome, SubagentTurn, Thread, ThreadKind, Worktree,
 };
 use drostje_store::{Store, StoreError};
 use rusqlite::Connection;
@@ -59,6 +59,7 @@ fn conversation(project: &Project) -> Thread {
         execution_started: false,
         pull_request: None,
         issues: Vec::new(),
+        subagent: None,
         draft: "Unsent draft\n日本語 é".into(),
         attachments: Vec::new(),
         submission: None,
@@ -150,7 +151,10 @@ fn upgrading_v8_keeps_the_draft_and_round_trips_issue_links_in_distinct_scopes()
         wait_for_release(path);
         let connection = Connection::open(path.join("drostje.sqlite3")).unwrap();
         connection
-            .execute_batch("ALTER TABLE threads DROP COLUMN issues_json; PRAGMA user_version = 8;")
+            .execute_batch(
+                "ALTER TABLE threads DROP COLUMN subagent_json;
+                 ALTER TABLE threads DROP COLUMN issues_json; PRAGMA user_version = 8;",
+            )
             .unwrap();
         drop(connection);
 
@@ -180,6 +184,236 @@ fn upgrading_v8_keeps_the_draft_and_round_trips_issue_links_in_distinct_scopes()
         let snapshot = reopen(path).snapshot().await.unwrap();
         assert_eq!(snapshot.threads[0].issues, restored.issues);
         assert_eq!(snapshot.threads[0].draft, thread.draft);
+    });
+}
+
+fn subagent(parent: &Thread, request_id: &str) -> Thread {
+    Thread {
+        title: format!("Subagent {request_id}"),
+        harness: "claude-code".into(),
+        draft: String::new(),
+        subagent: Some(SubagentLink {
+            parent: parent.id,
+            request_id: request_id.into(),
+            turn: None,
+        }),
+        ..conversation(&Project {
+            id: parent.project_id,
+            ..project(PathBuf::from("/unused"))
+        })
+    }
+}
+
+fn schema_version(path: &Path) -> i64 {
+    Connection::open(path.join("drostje.sqlite3"))
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn upgrading_v9_keeps_every_thread_and_leaves_it_without_a_parent() {
+    smol::block_on(async {
+        let directory = TempDirectory::new();
+        let path = &directory.0;
+        let store = Store::open(path.clone()).unwrap();
+        let project = project(path.join("working-tree"));
+        let mut thread = conversation(&project);
+        thread.issues = vec![IssueLink {
+            scope: "https://github.com/acme/issues".into(),
+            number: 7,
+            title: "Issue".into(),
+        }];
+        thread.permission_mode = Some("acceptEdits".into());
+        store.save_project(project.clone()).await.unwrap();
+        store.save_thread(thread.clone()).await.unwrap();
+        drop(store);
+        wait_for_release(path);
+        let connection = Connection::open(path.join("drostje.sqlite3")).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE threads DROP COLUMN subagent_json; PRAGMA user_version = 9;",
+            )
+            .unwrap();
+        drop(connection);
+
+        let store = reopen(path);
+        let snapshot = store.snapshot().await.unwrap();
+        assert_eq!(schema_version(path), 10);
+        let restored = &snapshot.threads[0];
+        assert_eq!(restored.subagent, None);
+        assert_eq!(restored.issues, thread.issues);
+        assert_eq!(restored.draft, thread.draft);
+        assert_eq!(restored.permission_mode, thread.permission_mode);
+        let child = subagent(&thread, "after-upgrade");
+        store.save_thread(child.clone()).await.unwrap();
+        drop(store);
+        let snapshot = reopen(path).snapshot().await.unwrap();
+        let saved = snapshot.threads.iter().find(|t| t.id == child.id).unwrap();
+        assert_eq!(saved.subagent, child.subagent);
+    });
+}
+
+#[test]
+fn subagent_links_round_trip_without_a_turn_and_with_each_outcome() {
+    smol::block_on(async {
+        let directory = TempDirectory::new();
+        let store = Store::open(directory.0.clone()).unwrap();
+        let project = project(directory.0.join("checkout"));
+        let parent = conversation(&project);
+        store.save_project(project.clone()).await.unwrap();
+        store.save_thread(parent.clone()).await.unwrap();
+        let unsent = subagent(&parent, "unsent");
+        store.save_thread(unsent.clone()).await.unwrap();
+        let mut children = vec![unsent];
+        let outcomes = [
+            None,
+            Some(SubagentOutcome::Completed),
+            Some(SubagentOutcome::Stopped),
+            Some(SubagentOutcome::Failed),
+            Some(SubagentOutcome::Unknown),
+        ];
+        for (index, outcome) in outcomes.into_iter().enumerate() {
+            let mut child = subagent(&parent, &format!("child-{index}"));
+            store.save_thread(child.clone()).await.unwrap();
+            child.subagent.as_mut().unwrap().turn = Some(SubagentTurn {
+                id: Uuid::new_v4(),
+                started_at: "2026-12-04T10:00:00Z".into(),
+                settled_at: outcome.map(|_| "2026-12-04T10:05:00Z".into()),
+                outcome,
+            });
+            store.save_thread(child.clone()).await.unwrap();
+            children.push(child);
+        }
+        store.flush().await.unwrap();
+        drop(store);
+
+        let snapshot = reopen(&directory.0).snapshot().await.unwrap();
+        let saved_parent = snapshot.threads.iter().find(|t| t.id == parent.id).unwrap();
+        assert_eq!(saved_parent.subagent, None);
+        for child in children {
+            let saved = snapshot.threads.iter().find(|t| t.id == child.id).unwrap();
+            assert_eq!(saved.subagent, child.subagent);
+        }
+    });
+}
+
+#[test]
+fn subagent_lineage_is_refused_when_it_points_elsewhere_or_changes() {
+    smol::block_on(async {
+        let directory = TempDirectory::new();
+        let store = Store::open(directory.0.clone()).unwrap();
+        let first = project(directory.0.join("first"));
+        let second = project(directory.0.join("second"));
+        let parent = conversation(&first);
+        let foreign = conversation(&second);
+        let factory = factory_thread(&first);
+        store.save_project(first.clone()).await.unwrap();
+        store.save_project(second.clone()).await.unwrap();
+        for thread in [&parent, &foreign, &factory] {
+            store.save_thread(thread.clone()).await.unwrap();
+        }
+        let child = subagent(&parent, "review");
+        store.save_thread(child.clone()).await.unwrap();
+
+        let missing_parent = subagent(&conversation(&first), "missing");
+        let mut crossing_project = subagent(&foreign, "crossing");
+        crossing_project.project_id = first.id;
+        let factory_parent = subagent(&factory, "factory");
+        let mut own_parent = subagent(&parent, "self");
+        own_parent.subagent.as_mut().unwrap().parent = own_parent.id;
+        let mut factory_child = factory_thread(&first);
+        factory_child.subagent = subagent(&parent, "factory-child").subagent;
+        let mut reparented = child.clone();
+        reparented.subagent.as_mut().unwrap().parent = foreign.id;
+        let mut renamed_request = child.clone();
+        renamed_request.subagent.as_mut().unwrap().request_id = "other".into();
+        let mut unlinked = child.clone();
+        unlinked.subagent = None;
+        let mut adopted = parent.clone();
+        adopted.subagent = subagent(&child, "adopted").subagent;
+        for refused in [
+            missing_parent,
+            crossing_project,
+            factory_parent,
+            own_parent,
+            factory_child,
+            reparented,
+            renamed_request,
+            unlinked,
+            adopted,
+        ] {
+            assert!(matches!(
+                store
+                    .save_thread(refused)
+                    .await
+                    .unwrap_err()
+                    .downcast_ref::<StoreError>(),
+                Some(StoreError::InvalidData(_))
+            ));
+        }
+        let mut settled = child.clone();
+        settled.subagent.as_mut().unwrap().turn = Some(SubagentTurn {
+            id: Uuid::new_v4(),
+            started_at: "2026-12-04T10:00:00Z".into(),
+            settled_at: Some("2026-12-04T10:01:00Z".into()),
+            outcome: Some(SubagentOutcome::Completed),
+        });
+        store.save_thread(settled.clone()).await.unwrap();
+        store.writable().await.unwrap();
+        let snapshot = store.snapshot().await.unwrap();
+        assert_eq!(snapshot.threads.len(), 4);
+        assert_eq!(
+            snapshot
+                .threads
+                .iter()
+                .find(|t| t.id == child.id)
+                .unwrap()
+                .subagent,
+            settled.subagent
+        );
+        assert_eq!(
+            snapshot
+                .threads
+                .iter()
+                .find(|t| t.id == parent.id)
+                .unwrap()
+                .subagent,
+            None
+        );
+    });
+}
+
+#[test]
+fn stored_subagents_without_their_parent_or_column_are_refused_unchanged() {
+    smol::block_on(async {
+        for corruption in [
+            "PRAGMA foreign_keys = OFF; DELETE FROM threads WHERE subagent_json IS NULL",
+            "UPDATE threads SET subagent_json = '{' WHERE subagent_json IS NOT NULL",
+            "ALTER TABLE threads DROP COLUMN subagent_json",
+            "ALTER TABLE threads DROP COLUMN subagent_json;
+             ALTER TABLE threads ADD COLUMN subagent_json TEXT NOT NULL DEFAULT 'null'",
+        ] {
+            let directory = TempDirectory::new();
+            let store = Store::open(directory.0.clone()).unwrap();
+            let project = project(directory.0.join("checkout"));
+            let parent = conversation(&project);
+            store.save_project(project.clone()).await.unwrap();
+            store.save_thread(parent.clone()).await.unwrap();
+            store
+                .save_thread(subagent(&parent, "review"))
+                .await
+                .unwrap();
+            store.flush().await.unwrap();
+            let connection = Connection::open(directory.0.join("drostje.sqlite3")).unwrap();
+            connection.execute_batch(corruption).unwrap();
+            connection
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .unwrap();
+            drop(connection);
+            drop(store);
+            assert_recovery_unchanged(&directory.0);
+        }
     });
 }
 
@@ -383,7 +617,8 @@ fn legacy_sessions_keep_their_local_execution_location_after_upgrade() {
         let database = Connection::open(directory.0.join("drostje.sqlite3")).unwrap();
         database
             .execute_batch(
-                "ALTER TABLE threads DROP COLUMN issues_json;
+                "ALTER TABLE threads DROP COLUMN subagent_json;
+              ALTER TABLE threads DROP COLUMN issues_json;
               ALTER TABLE threads DROP COLUMN remote_json;
              ALTER TABLE threads DROP COLUMN execution_started;",
             )
@@ -748,7 +983,8 @@ fn version_6_database_upgrades_in_place_and_persists_pull_request_links() {
         let connection = Connection::open(&path).unwrap();
         connection
             .execute_batch(
-                "ALTER TABLE threads DROP COLUMN issues_json;
+                "ALTER TABLE threads DROP COLUMN subagent_json;
+                  ALTER TABLE threads DROP COLUMN issues_json;
                   ALTER TABLE threads DROP COLUMN pull_request_json;
                  ALTER TABLE threads DROP COLUMN remote_json;
                  ALTER TABLE threads DROP COLUMN execution_started;",

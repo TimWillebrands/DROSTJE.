@@ -2438,12 +2438,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "drostje-model",
  "drostje-platform",
  "drostje-store",
  "rusqlite",
  "serde",
  "serde_json",
  "smol",
+ "thiserror 2.0.20",
  "uuid",
 ]
 

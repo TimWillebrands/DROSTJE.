@@ -5,7 +5,7 @@ use super::{
     requests::request_card,
     sticky_dock::{dock_contents, sticky_dock},
     transcript::TranscriptView,
-    usage::usage_meters,
+    usage::{spend_meter, usage_meters},
     {content_column, inset, mono},
 };
 use crate::ui::{
@@ -508,8 +508,14 @@ fn render_content(
             })
             .into_any_element(),
     });
-    let mut leading = h_flex().flex_1().min_w_0().items_center().gap_1();
-    let mut trailing = h_flex().flex_shrink_0().items_center().gap_1();
+    let mut leading = h_flex().flex_1().items_center().gap_1();
+    let mut trailing = h_flex()
+        .flex_grow_1()
+        .min_w_0()
+        .flex_wrap()
+        .justify_end()
+        .items_center()
+        .gap_1();
     let attach = owner.clone();
     let menu_owner = owner.clone();
     let no_images = thread.attachments.is_empty();
@@ -593,6 +599,11 @@ fn render_content(
             .child(statuses.join(" · ")),
     );
     if let Some(session) = state.conversations.get(&id) {
+        trailing = trailing.child(spend_meter(
+            session.spend_status(&thread.harness),
+            crate::harness::display_name(&thread.harness),
+            cx,
+        ));
         trailing = trailing.children(usage_meters(
             session.context_usage,
             &session.limits,
@@ -617,7 +628,9 @@ fn render_content(
         {
             trailing = trailing.child(
                 div()
-                    .min_w_0()
+                    .id("conversation-model")
+                    .test_support()
+                    .min_w(rems(6.))
                     .max_w(rems(20.))
                     .key_context("NativeInput")
                     .child(
@@ -625,7 +638,11 @@ fn render_content(
                             .small()
                             .appearance(false)
                             .disabled(active)
-                            .placeholder("Select model"),
+                            .placeholder("Select model")
+                            .accessibility_label("Model")
+                            .search_placeholder("Search models")
+                            .menu_width(rems(32.))
+                            .menu_max_h(rems(24.)),
                     ),
             );
         }
@@ -638,12 +655,13 @@ fn render_content(
             trailing = trailing.child(
                 div()
                     .id("conversation-effort")
+                    .test_support()
                     .when_some(launch_settings_reason.clone(), |view, reason| {
                         view.tooltip(move |window, cx| {
                             Tooltip::new(reason.clone()).build(window, cx)
                         })
                     })
-                    .min_w_0()
+                    .min_w(rems(6.))
                     .max_w(rems(10.))
                     .key_context("NativeInput")
                     .child(
@@ -664,12 +682,13 @@ fn render_content(
             trailing = trailing.child(
                 div()
                     .id("conversation-permissions")
+                    .test_support()
                     .when_some(launch_settings_reason.clone(), |view, reason| {
                         view.tooltip(move |window, cx| {
                             Tooltip::new(reason.clone()).build(window, cx)
                         })
                     })
-                    .min_w_0()
+                    .min_w(rems(6.))
                     .max_w(rems(12.))
                     .key_context("NativeInput")
                     .child(
@@ -759,9 +778,13 @@ fn render_content(
         );
     }
     let controls = h_flex()
+        .id("composer-status-row")
+        .test_support()
         .flex_shrink_0()
+        .flex_wrap()
         .items_center()
-        .gap_2()
+        .gap_x_2()
+        .gap_y_1()
         .px_2()
         .py_1()
         .child(leading)

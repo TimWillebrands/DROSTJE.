@@ -1805,6 +1805,7 @@ mod tests {
         let peer = PeerMessage {
             reply_to: None,
             expect_reply: false,
+            report: None,
             id: Uuid::new_v4(),
             sender: Uuid::new_v4(),
             sender_name: "Research peer".into(),
@@ -2222,6 +2223,7 @@ done
                     messages: vec![PeerMessage {
                         reply_to: None,
                         expect_reply: false,
+                        report: None,
                         id: Uuid::new_v4(),
                         sender: Uuid::new_v4(),
                         sender_name: "Peer".into(),

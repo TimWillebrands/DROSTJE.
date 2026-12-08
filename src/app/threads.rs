@@ -50,7 +50,7 @@ impl AppState {
     }
 
     pub fn thread_listed_in(&self, thread: &Thread, space: SpaceId) -> bool {
-        if !self.thread_in_space(thread.id, space) {
+        if thread.subagent.is_some() || !self.thread_in_space(thread.id, space) {
             return false;
         }
         self.thread_open_in(thread.id, space) || !self.is_untouched(thread)
@@ -138,6 +138,9 @@ impl AppState {
         }
         if thread.archived {
             return Some("This thread is already archived.".into());
+        }
+        if !self.running_subagents(thread.id).is_empty() {
+            return Some(STOP_RUNNING_SUBAGENTS_FIRST.into());
         }
         if self.active_threads.contains(&thread.id)
             || self.pending_factory.contains(&thread.id)
@@ -375,6 +378,7 @@ impl AppState {
                     worktree_id: None,
                     pull_request: None,
                     issues: Vec::new(),
+                    subagent: None,
                     draft: String::new(),
                     attachments: Vec::new(),
                     submission: None,
@@ -421,6 +425,7 @@ impl AppState {
             execution_started: false,
             pull_request: None,
             issues: Vec::new(),
+            subagent: None,
             draft: String::new(),
             attachments: Vec::new(),
             submission: None,

@@ -84,27 +84,91 @@ impl Workspace {
             .get(&id)
             .and_then(|panel| panel.read(cx).network.clone())
     }
-    pub(super) fn sync_agent_activity(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+    pub(super) fn sync_subagent_follow(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let Some(session) = state.conversations.get(&id) else {
+        if !state.is_conversation(id) {
             return;
-        };
-        let count = crate::ui::network::agents::coordination_calls(session);
+        }
+        let count = state
+            .snapshot
+            .threads
+            .iter()
+            .filter(|thread| {
+                thread
+                    .subagent
+                    .as_ref()
+                    .is_some_and(|link| link.parent == id)
+            })
+            .count();
         let running = state.active_threads.contains(&id);
         let open = self
-            .agent_activity
+            .subagent_follow
             .entry(id)
-            .or_insert_with(|| crate::ui::network::agents::Follow::new(count))
+            .or_insert_with(|| crate::ui::network::Follow::new(count))
             .observe(count, running);
         if open {
             if let Some(network) = self.network_sidebar(id, cx) {
-                network.update(cx, |network, cx| network.follow_thread_activity(cx));
+                network.update(cx, |network, cx| network.follow_subagents(cx));
             }
             self.state.update(cx, |state, cx| {
                 state.show_thread_sidebar(id, SidebarTab::Agents);
                 cx.emit(PresentationChange::Thread(id));
             });
             self.sync_visible_threads(cx);
+        }
+    }
+
+    pub(super) fn sync_open_subagent_follows(&mut self, cx: &mut Context<Self>) {
+        let open: Vec<ThreadId> = self.threads.borrow().keys().copied().collect();
+        for id in open {
+            self.sync_subagent_follow(id, cx);
+        }
+    }
+
+    fn subagents_shown(
+        &self,
+        id: ThreadId,
+        cx: &App,
+    ) -> Option<Entity<crate::ui::network::NetworkPanel>> {
+        let state = self.state.read(cx);
+        if !state.thread_sidebar_open(id) || state.thread_sidebar_tab(id) != SidebarTab::Agents {
+            return None;
+        }
+        self.network_sidebar(id, cx)
+            .filter(|network| network.read(cx).shows_subagents())
+    }
+
+    pub(in crate::ui) fn selected_subagent_row(&self, cx: &App) -> Option<ThreadId> {
+        let parent = self.state.read(cx).conversation_thread()?.id;
+        self.subagents_shown(parent, cx)?
+            .read(cx)
+            .selected_subagent(cx)
+    }
+
+    pub(in crate::ui) fn subagent_to_stop(&self, cx: &App) -> Option<ThreadId> {
+        let thread = self.state.read(cx).conversation_thread()?;
+        if thread.subagent.is_some() {
+            return Some(thread.id);
+        }
+        self.selected_subagent_row(cx)
+    }
+
+    pub(super) fn open_thread_from_agents(
+        &mut self,
+        id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = self.state.update(cx, |state, cx| {
+            if !state.thread_in_active_space(id) {
+                return false;
+            }
+            state.select_thread(id);
+            cx.emit(PresentationChange::Selection);
+            true
+        });
+        if opened {
+            self.focus_region(Region::Thread, window, cx);
         }
     }
     pub(super) fn toggle_sidebar_tab(

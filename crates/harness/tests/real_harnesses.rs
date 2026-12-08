@@ -78,6 +78,7 @@ fn exercise(harness_name: &str, executable: PathBuf) -> Result<()> {
                     println!("Assistant: {:?}", message.content)
                 }
                 ConversationEvent::ContextUsageUpdated(usage) => println!("Context: {usage:?}"),
+                ConversationEvent::UsageUpdated(spend) => println!("Spend: {spend:?}"),
                 ConversationEvent::TurnSettled {
                     request_id: id,
                     outcome,
