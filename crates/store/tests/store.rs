@@ -100,6 +100,7 @@ fn worktree(project: &Project, creator: &Thread, codename: &str) -> Worktree {
         created_by: creator.id,
         created_at: "2026-09-22T12:00:00Z".into(),
         removed_at: None,
+        adopted: false,
     }
 }
 
@@ -152,7 +153,8 @@ fn upgrading_v8_keeps_the_draft_and_round_trips_issue_links_in_distinct_scopes()
         let connection = Connection::open(path.join("drostje.sqlite3")).unwrap();
         connection
             .execute_batch(
-                "ALTER TABLE threads DROP COLUMN subagent_json;
+                "ALTER TABLE worktrees DROP COLUMN adopted;
+                 ALTER TABLE threads DROP COLUMN subagent_json;
                  ALTER TABLE threads DROP COLUMN issues_json; PRAGMA user_version = 8;",
             )
             .unwrap();
@@ -232,14 +234,15 @@ fn upgrading_v9_keeps_every_thread_and_leaves_it_without_a_parent() {
         let connection = Connection::open(path.join("drostje.sqlite3")).unwrap();
         connection
             .execute_batch(
-                "ALTER TABLE threads DROP COLUMN subagent_json; PRAGMA user_version = 9;",
+                "ALTER TABLE worktrees DROP COLUMN adopted;
+                 ALTER TABLE threads DROP COLUMN subagent_json; PRAGMA user_version = 9;",
             )
             .unwrap();
         drop(connection);
 
         let store = reopen(path);
         let snapshot = store.snapshot().await.unwrap();
-        assert_eq!(schema_version(path), 10);
+        assert_eq!(schema_version(path), 11);
         let restored = &snapshot.threads[0];
         assert_eq!(restored.subagent, None);
         assert_eq!(restored.issues, thread.issues);
@@ -251,6 +254,52 @@ fn upgrading_v9_keeps_every_thread_and_leaves_it_without_a_parent() {
         let snapshot = reopen(path).snapshot().await.unwrap();
         let saved = snapshot.threads.iter().find(|t| t.id == child.id).unwrap();
         assert_eq!(saved.subagent, child.subagent);
+    });
+}
+
+#[test]
+fn upgrading_v10_keeps_every_worktree_as_drostje_created_and_round_trips_adoption() {
+    smol::block_on(async {
+        let directory = TempDirectory::new();
+        let path = &directory.0;
+        let store = Store::open(path.clone()).unwrap();
+        let project = project(path.join("working-tree"));
+        let thread = conversation(&project);
+        let created = worktree(&project, &thread, "amber-heron");
+        store.save_project(project.clone()).await.unwrap();
+        store.save_worktree(created.clone()).await.unwrap();
+        drop(store);
+        wait_for_release(path);
+        Connection::open(path.join("drostje.sqlite3"))
+            .unwrap()
+            .execute_batch("ALTER TABLE worktrees DROP COLUMN adopted; PRAGMA user_version = 10;")
+            .unwrap();
+
+        let store = reopen(path);
+        assert_eq!(schema_version(path), 11);
+        assert_eq!(
+            store.snapshot().await.unwrap().worktrees,
+            vec![created.clone()]
+        );
+        let adopted = Worktree {
+            path: path.join("elsewhere").join("2555"),
+            codename: "2555".into(),
+            branch: String::new(),
+            base: String::new(),
+            named: true,
+            adopted: true,
+            created_at: "2026-09-23T12:00:00Z".into(),
+            ..worktree(&project, &thread, "2555")
+        };
+        store.save_worktree(adopted.clone()).await.unwrap();
+        let reassigned = Worktree {
+            adopted: false,
+            ..adopted.clone()
+        };
+        assert!(store.save_worktree(reassigned).await.is_err());
+        drop(store);
+        let snapshot = reopen(path).snapshot().await.unwrap();
+        assert_eq!(snapshot.worktrees, vec![created, adopted]);
     });
 }
 
@@ -617,7 +666,8 @@ fn legacy_sessions_keep_their_local_execution_location_after_upgrade() {
         let database = Connection::open(directory.0.join("drostje.sqlite3")).unwrap();
         database
             .execute_batch(
-                "ALTER TABLE threads DROP COLUMN subagent_json;
+                "ALTER TABLE worktrees DROP COLUMN adopted;
+              ALTER TABLE threads DROP COLUMN subagent_json;
               ALTER TABLE threads DROP COLUMN issues_json;
               ALTER TABLE threads DROP COLUMN remote_json;
              ALTER TABLE threads DROP COLUMN execution_started;",
@@ -983,7 +1033,8 @@ fn version_6_database_upgrades_in_place_and_persists_pull_request_links() {
         let connection = Connection::open(&path).unwrap();
         connection
             .execute_batch(
-                "ALTER TABLE threads DROP COLUMN subagent_json;
+                "ALTER TABLE worktrees DROP COLUMN adopted;
+                  ALTER TABLE threads DROP COLUMN subagent_json;
                   ALTER TABLE threads DROP COLUMN issues_json;
                   ALTER TABLE threads DROP COLUMN pull_request_json;
                  ALTER TABLE threads DROP COLUMN remote_json;

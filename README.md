@@ -63,6 +63,8 @@ Wil je agents tegelijk laten werken? **New conversation in new worktree…** (`C
 
 Onder de composer zie je de werkruimte en branch. Daar kun je ook van branch wisselen, zolang er geen turn loopt en de werkboom schoon is. Een worktree wordt pas vanzelf opgeruimd als alle threads gearchiveerd zijn en hij schoon en gemerged is.
 
+Worktrees die je buiten DROSTJE. hebt gemaakt, bijvoorbeeld met `git worktree add` of een ander agent-programma, vind je in hetzelfde menu onder **Other worktrees**. DROSTJE. ruimt zo'n worktree nooit vanzelf op en hernoemt zijn branch niet. Met **Remove worktree** verwijder je hem zelf; de branch blijft dan bestaan.
+
 ### Factory
 
 Een Factory thread start een run voor een Azure DevOps User Story of een PRD/issues-map. **Check readiness** controleert of alles klaarstaat; **Start run** start het werk. Daarna volg je de events en resultaten in de thread.

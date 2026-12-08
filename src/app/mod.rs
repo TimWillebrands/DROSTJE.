@@ -64,7 +64,8 @@ use std::{
 pub use tracker::{LinkStatus, ReviewState, tracker_error_text};
 use uuid::Uuid;
 pub use worktrees::{
-    RemovalFailure, WorkingTree, WorktreeRequest, WorktreeRequestKind, WorktreeRequestStatus,
+    OtherWorktree, RemovalFailure, WorkingTree, WorktreeRequest, WorktreeRequestKind,
+    WorktreeRequestStatus,
 };
 
 pub const DEFAULT_FACTORY_TITLE: &str = "New Factory thread";
@@ -143,6 +144,7 @@ pub struct AppState {
     pub worktree_heads: HashMap<WorktreeId, Option<String>>,
     worktree_gates: HashMap<ProjectId, worktrees::WorktreeGate>,
     branch_lists: HashMap<ProjectId, BranchList>,
+    linked_worktrees: HashMap<ProjectId, worktrees::LinkedListing>,
     renaming_worktrees: HashSet<WorktreeId>,
     inspecting_worktrees: HashSet<WorktreeId>,
     subagents: subagents::Subagents,
@@ -379,6 +381,7 @@ impl AppState {
             worktree_heads: HashMap::new(),
             worktree_gates: HashMap::new(),
             branch_lists: HashMap::new(),
+            linked_worktrees: HashMap::new(),
             renaming_worktrees: HashSet::new(),
             inspecting_worktrees: HashSet::new(),
             subagents: subagents::Subagents::default(),

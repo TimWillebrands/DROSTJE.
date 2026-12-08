@@ -178,10 +178,16 @@ pub struct Worktree {
     pub created_by: ThreadId,
     pub created_at: String,
     pub removed_at: Option<String>,
+    #[serde(default)]
+    pub adopted: bool,
 }
 impl Worktree {
     pub fn is_live(&self) -> bool {
         self.removed_at.is_none()
+    }
+
+    pub fn merge_base(&self) -> Option<&str> {
+        (!self.adopted).then_some(self.base.as_str())
     }
 }
 

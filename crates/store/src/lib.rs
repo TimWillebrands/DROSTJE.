@@ -21,8 +21,8 @@ use std::{
 };
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 10;
-const UPGRADABLE_VERSIONS: [i64; 8] = [2, 3, 4, 5, 6, 7, 8, 9];
+const SCHEMA_VERSION: i64 = 11;
+const UPGRADABLE_VERSIONS: [i64; 9] = [2, 3, 4, 5, 6, 7, 8, 9, 10];
 macro_rules! worktrees_table {
     () => {
         "CREATE TABLE worktrees(
@@ -43,6 +43,7 @@ CREATE TABLE projects(
 ",
     worktrees_table!(),
     "
+ALTER TABLE worktrees ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE threads(
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
     title TEXT NOT NULL, harness TEXT NOT NULL, session_ref TEXT, model_json TEXT,
@@ -305,6 +306,11 @@ fn open_database(path: &Path) -> Result<(Connection, Option<WorkspaceSnapshot>)>
             if version < 10 {
                 transaction.execute_batch("ALTER TABLE threads ADD COLUMN subagent_json TEXT")?;
             }
+            if version < 11 {
+                transaction.execute_batch(
+                    "ALTER TABLE worktrees ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0",
+                )?;
+            }
             validate_schema(&transaction, SCHEMA_VERSION)?;
             decoded = Some(read_snapshot(&transaction)?);
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -434,6 +440,7 @@ fn validate_schema(connection: &Connection, version: i64) -> Result<()> {
                 ("created_by", "TEXT", true, None, false),
                 ("created_at", "TEXT", true, None, false),
                 ("removed_at", "TEXT", false, None, false),
+                ("adopted", "INTEGER", true, Some("0"), false),
             ],
         ),
         (
@@ -481,6 +488,7 @@ fn validate_schema(connection: &Connection, version: i64) -> Result<()> {
             ("threads", 7) => 4,
             ("threads", 8) => 2,
             ("threads", 9) => 1,
+            ("worktrees", 6..=10) => 1,
             _ => 0,
         };
         let expected: &[_] = &expected[..expected.len() - missing];
@@ -807,7 +815,8 @@ fn save_worktree(connection: &mut Connection, worktree: Worktree) -> Result<()> 
     require_project(&transaction, worktree.project_id)?;
     let previous = transaction
         .prepare_cached(
-            "SELECT project_id, path, codename, base, created_by FROM worktrees WHERE id = ?1",
+            "SELECT project_id, path, codename, base, created_by, adopted FROM worktrees
+             WHERE id = ?1",
         )?
         .query_row([&id], |row| {
             Ok((
@@ -816,21 +825,22 @@ fn save_worktree(connection: &mut Connection, worktree: Worktree) -> Result<()> 
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 uuid(row, 4)?,
+                archived(row, 5)?,
             ))
         })
         .optional()?;
-    if previous
-        .as_ref()
-        .is_some_and(|(project, previous_path, codename, base, creator)| {
+    if previous.as_ref().is_some_and(
+        |(project, previous_path, codename, base, creator, adopted)| {
             *project != worktree.project_id
                 || previous_path != path
                 || *codename != worktree.codename
                 || *base != worktree.base
                 || *creator != worktree.created_by
-        })
-    {
+                || *adopted != worktree.adopted
+        },
+    ) {
         return Err(invalid(
-            "A worktree's project, directory, codename, base and creator cannot be reassigned",
+            "A worktree's project, directory, codename, base, creator and adoption cannot be reassigned",
         ));
     }
     let duplicate: bool = transaction
@@ -842,8 +852,8 @@ fn save_worktree(connection: &mut Connection, worktree: Worktree) -> Result<()> 
     transaction
         .prepare_cached(
             "INSERT INTO worktrees(id, project_id, path, codename, branch, base, named, created_by,
-         created_at, removed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         created_at, removed_at, adopted)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(id) DO UPDATE SET branch = excluded.branch, named = excluded.named,
          removed_at = excluded.removed_at",
         )?
@@ -857,7 +867,8 @@ fn save_worktree(connection: &mut Connection, worktree: Worktree) -> Result<()> 
             worktree.named,
             worktree.created_by.to_string(),
             worktree.created_at,
-            worktree.removed_at
+            worktree.removed_at,
+            worktree.adopted
         ])?;
     transaction.commit().context("Persist worktree")
 }
@@ -1176,7 +1187,7 @@ fn read_worktrees(connection: &Connection) -> Result<Vec<Worktree>> {
     let worktrees = connection
         .prepare(
             "SELECT id, project_id, path, codename, branch, base, named, created_by, created_at,
-             removed_at FROM worktrees ORDER BY created_at, id",
+             removed_at, adopted FROM worktrees ORDER BY created_at, id",
         )?
         .query_map([], |row| {
             Ok(Worktree {
@@ -1190,6 +1201,7 @@ fn read_worktrees(connection: &Connection) -> Result<Vec<Worktree>> {
                 created_by: uuid(row, 7)?,
                 created_at: row.get(8)?,
                 removed_at: row.get(9)?,
+                adopted: archived(row, 10)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

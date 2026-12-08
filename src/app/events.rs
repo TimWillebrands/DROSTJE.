@@ -9,7 +9,10 @@ pub enum AppEvent {
     PiChecked(Uuid, Option<PathBuf>),
     PiInstalled(Result<PathBuf, String>),
     StorageFailed(String),
-    InteractiveActivity { thread_id: ThreadId, active: bool },
+    InteractiveActivity {
+        thread_id: ThreadId,
+        active: bool,
+    },
     FactorySnapshot(Box<crate::factory::FactorySnapshot>),
     HarnessOpened(ThreadId, Uuid, Result<ConversationHandle, String>),
     Harness(ThreadId, Uuid, ConversationEvent),
@@ -24,6 +27,11 @@ pub enum AppEvent {
     BranchSwitched(Uuid, WorkingTree, Result<String, String>),
     Committed(Uuid, WorkingTree, Result<(String, String), String>),
     Branches(branches::BranchListing),
+    WorktreesListed(
+        ProjectId,
+        std::time::Instant,
+        Result<Vec<platform::LinkedWorktree>, String>,
+    ),
 }
 
 impl AppState {
@@ -50,6 +58,7 @@ impl AppState {
             }
             AppEvent::RepositoryChecked(id, info) => {
                 self.repositories.insert(id, info);
+                self.refresh_other_worktrees(id);
             }
             AppEvent::ProjectResolved(space, result) => {
                 self.registering = false;
@@ -269,6 +278,9 @@ impl AppState {
             }
             AppEvent::Committed(request, tree, result) => self.committed(request, tree, result, cx),
             AppEvent::Branches(listing) => self.branches_received(listing, cx),
+            AppEvent::WorktreesListed(project, started, result) => {
+                self.worktrees_listed(project, started, result, cx)
+            }
         }
         cx.notify();
     }

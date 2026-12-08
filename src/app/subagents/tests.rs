@@ -205,6 +205,7 @@ fn a_row_names_the_worktree_it_was_given() {
         created_by: thread.id,
         created_at: "now".into(),
         removed_at: None,
+        adopted: false,
     };
     assert_eq!(
         row(&thread, None, false, Some(&worktree))

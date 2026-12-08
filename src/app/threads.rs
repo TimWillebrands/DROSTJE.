@@ -538,6 +538,7 @@ mod tests {
             created_by: Uuid::new_v4(),
             created_at: "2026-01-01T00:00:00Z".into(),
             removed_at: None,
+            adopted: false,
         }
     }
 
