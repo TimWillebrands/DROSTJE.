@@ -70,6 +70,8 @@ gpui_kit::actions!(
         SwitchBranch,
         CommitChanges,
         CloseThread,
+        CloseOtherTabs,
+        CloseAllTabs,
         NextThread,
         PreviousThread,
         ShowArchived,
@@ -293,6 +295,8 @@ pub enum Command {
     SwitchBranch,
     CommitChanges,
     CloseThread,
+    CloseOtherTabs,
+    CloseAllTabs,
     NextThread,
     PreviousThread,
     ShowArchived,
@@ -338,7 +342,7 @@ pub enum Command {
     InsertSlashCommand,
 }
 impl Command {
-    pub const ALL: [Self; 96] = [
+    pub const ALL: [Self; 98] = [
         Self::NewSpace,
         Self::RenameSpace,
         Self::DeleteSpace,
@@ -392,6 +396,8 @@ impl Command {
         Self::SwitchBranch,
         Self::CommitChanges,
         Self::CloseThread,
+        Self::CloseOtherTabs,
+        Self::CloseAllTabs,
         Self::NextThread,
         Self::PreviousThread,
         Self::ShowArchived,
@@ -492,6 +498,8 @@ impl Command {
             Self::SwitchBranch => "Switch branch…",
             Self::CommitChanges => "Commit changes…",
             Self::CloseThread => "Close tab",
+            Self::CloseOtherTabs => "Close other tabs",
+            Self::CloseAllTabs => "Close all tabs",
             Self::NextThread => "Next tab",
             Self::PreviousThread => "Previous tab",
             Self::ShowArchived => "Show archived threads",
@@ -593,6 +601,8 @@ impl Command {
             Self::SwitchBranch => Box::new(SwitchBranch),
             Self::CommitChanges => Box::new(CommitChanges),
             Self::CloseThread => Box::new(CloseThread),
+            Self::CloseOtherTabs => Box::new(CloseOtherTabs),
+            Self::CloseAllTabs => Box::new(CloseAllTabs),
             Self::NextThread => Box::new(NextThread),
             Self::PreviousThread => Box::new(PreviousThread),
             Self::ShowArchived => Box::new(ShowArchived),
@@ -940,6 +950,16 @@ impl Command {
                 }
             }
             Self::CloseThread if workspace.has_active_terminal(cx) => None,
+            Self::CloseOtherTabs => workspace.close_tabs_reason(
+                workspace.active_tab(cx).as_ref(),
+                super::workspace::TabScope::Others,
+                cx,
+            ),
+            Self::CloseAllTabs => workspace.close_tabs_reason(
+                workspace.active_tab(cx).as_ref(),
+                super::workspace::TabScope::All,
+                cx,
+            ),
             Self::NextThread | Self::PreviousThread => {
                 (workspace.center_panel_count(cx) < 2).then(|| "Open at least two tabs.".into())
             }
@@ -2348,6 +2368,12 @@ impl Render for Palette {
             }))
             .on_action(cx.listener(|this, _: &CloseThread, w, cx| {
                 this.run(PaletteTarget::Command(Command::CloseThread), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseOtherTabs, w, cx| {
+                this.run(PaletteTarget::Command(Command::CloseOtherTabs), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseAllTabs, w, cx| {
+                this.run(PaletteTarget::Command(Command::CloseAllTabs), w, cx)
             }))
             .on_action(cx.listener(|this, _: &NextThread, w, cx| {
                 this.run(PaletteTarget::Command(Command::NextThread), w, cx)

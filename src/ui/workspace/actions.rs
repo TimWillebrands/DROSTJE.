@@ -174,6 +174,12 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &CloseThread, w, cx| this.execute(Command::CloseThread, w, cx)),
         )
+        .on_action(cx.listener(|this, _: &CloseOtherTabs, w, cx| {
+            this.execute(Command::CloseOtherTabs, w, cx)
+        }))
+        .on_action(
+            cx.listener(|this, _: &CloseAllTabs, w, cx| this.execute(Command::CloseAllTabs, w, cx)),
+        )
         .on_action(
             cx.listener(|this, _: &NextThread, w, cx| this.execute(Command::NextThread, w, cx)),
         )

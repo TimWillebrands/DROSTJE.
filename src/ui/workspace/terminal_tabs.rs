@@ -1,5 +1,4 @@
 use super::*;
-use crate::ui::terminal::neovim_has_unwritten_changes;
 
 pub(super) fn reopen_terminal(
     saved: &PanelState,
@@ -326,19 +325,7 @@ impl Workspace {
             return;
         }
         let native = pane.read(cx).native();
-        let check = if pane.read(cx).neovim_target().is_some() {
-            match pane.read(cx).neovim_server(cx) {
-                Some((executable, socket)) => cx.background_spawn(smol::unblock(move || {
-                    neovim_has_unwritten_changes(&executable, &socket).unwrap_or(true)
-                })),
-                None => Task::ready(true),
-            }
-        } else {
-            native.as_ref().map_or_else(
-                || Task::ready(true),
-                |native| native.read(cx).needs_confirm_quit(cx),
-            )
-        };
+        let check = pane.read(cx).stop_needs_confirmation(cx);
         self.terminal_confirmation = true;
         cx.notify();
         cx.spawn_in(window, async move |workspace, window| {

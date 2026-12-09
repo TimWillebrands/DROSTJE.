@@ -475,6 +475,14 @@ impl Workspace {
         if self.confirm_sidebar_terminal_stop(id, false, window, cx) {
             return;
         }
+        self.finish_thread_close(id, window, cx);
+    }
+    pub(super) fn finish_thread_close(
+        &mut self,
+        id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.drop_sidebar_terminal(id, cx);
         self.state.update(cx, |state, cx| {
             state.close_thread(id);

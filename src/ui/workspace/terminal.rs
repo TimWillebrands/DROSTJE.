@@ -235,6 +235,59 @@ impl Workspace {
         if self.terminal_confirmation {
             return true;
         }
+        let check = pane.read(cx).stop_needs_confirmation(cx);
+        self.terminal_confirmation = true;
+        cx.notify();
+        cx.spawn_in(window, async move |workspace, window| {
+            let needs_confirmation = check.await;
+            let _ = workspace.update_in(window, |workspace, window, cx| {
+                workspace.terminal_confirmation = false;
+                cx.notify();
+                if workspace.sidebar_terminal(id).as_ref() != Some(&pane)
+                    || workspace.navigation_blocked(window, cx)
+                {
+                    return;
+                }
+                if needs_confirmation && pane.read(cx).is_alive(cx) {
+                    workspace
+                        .show_sidebar_terminal_stop_confirmation(id, restart, pane, window, cx);
+                } else {
+                    workspace.finish_sidebar_terminal_stop(id, restart, &pane, window, cx);
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    fn finish_sidebar_terminal_stop(
+        &mut self,
+        id: ThreadId,
+        restart: bool,
+        pane: &Entity<TerminalPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if restart {
+            pane.update(cx, |pane, cx| {
+                pane.restart(window, cx);
+                pane.focus(window, cx);
+            });
+        } else {
+            self.drop_sidebar_terminal(id, cx);
+            self.finish_thread_close(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_sidebar_terminal_stop_confirmation(
+        &mut self,
+        id: ThreadId,
+        restart: bool,
+        pane: Entity<TerminalPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.terminal_confirmation = true;
         let title = self
             .state
@@ -245,14 +298,38 @@ impl Workspace {
             .find(|thread| thread.id == id)
             .map(|thread| thread.title.clone())
             .unwrap_or_else(|| "Thread".into());
+        let (title, description, ok_text) = if restart {
+            (
+                format!("Restart terminal for {title}?"),
+                "This stops the job running in this Thread's Terminal.",
+                "Restart terminal",
+            )
+        } else {
+            (
+                format!("Close {title}?"),
+                "Its Terminal is running a job, and closing the tab stops it. Hide the Terminal tab instead to keep it running.",
+                "Close tab",
+            )
+        };
         let owner = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let confirm = owner.clone();
             let cancel = owner.clone();
             let pane = pane.clone();
-            alert.title(format!("{} terminal for {title}?", if restart { "Restart" } else { "Close" }))
-                .description("This stops this Thread's shell and running jobs. Hiding the Terminal tab keeps them running.")
-                .button_props(DialogButtonProps::default().ok_text(if restart { "Restart terminal" } else { "Close thread" }).cancel_text("Cancel").show_cancel(true))
+            alert
+                .title(
+                    div()
+                        .id("thread-terminal-stop-confirmation")
+                        .test_support()
+                        .child(title.clone()),
+                )
+                .description(description)
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(ok_text)
+                        .cancel_text("Cancel")
+                        .show_cancel(true),
+                )
                 .on_ok(move |_, window, cx| {
                     let confirm = confirm.clone();
                     let pane = pane.clone();
@@ -260,12 +337,9 @@ impl Workspace {
                         window.close_dialog(cx);
                         let _ = confirm.update(cx, |workspace, cx| {
                             workspace.terminal_confirmation = false;
-                            if workspace.sidebar_terminal(id).as_ref() != Some(&pane) { return; }
-                            if restart {
-                                pane.update(cx, |pane, cx| { pane.restart(window, cx); pane.focus(window, cx); });
-                            } else {
-                                workspace.drop_sidebar_terminal(id, cx);
-                                workspace.close_thread_tab(id, window, cx);
+                            if workspace.sidebar_terminal(id).as_ref() == Some(&pane) {
+                                workspace
+                                    .finish_sidebar_terminal_stop(id, restart, &pane, window, cx);
                             }
                             cx.notify();
                         });
@@ -273,11 +347,13 @@ impl Workspace {
                     false
                 })
                 .on_cancel(move |_, _, cx| {
-                    let _ = cancel.update(cx, |workspace, cx| { workspace.terminal_confirmation = false; cx.notify(); });
+                    let _ = cancel.update(cx, |workspace, cx| {
+                        workspace.terminal_confirmation = false;
+                        cx.notify();
+                    });
                     true
                 })
         });
-        true
     }
 }
 

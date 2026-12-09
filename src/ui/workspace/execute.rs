@@ -145,6 +145,8 @@ impl Workspace {
             Command::NextThread
                 | Command::PreviousThread
                 | Command::CloseThread
+                | Command::CloseOtherTabs
+                | Command::CloseAllTabs
                 | Command::NewConversation
                 | Command::NewOmpConversation
                 | Command::NewPiConversation
@@ -725,6 +727,16 @@ impl Workspace {
             }
             Command::CloseThread => {
                 self.close_active_panel(window, cx);
+                None
+            }
+            Command::CloseOtherTabs | Command::CloseAllTabs => {
+                if let Some(target) = self.active_tab(cx) {
+                    let scope = match command {
+                        Command::CloseOtherTabs => TabScope::Others,
+                        _ => TabScope::All,
+                    };
+                    self.close_tabs(target, scope, window, cx);
+                }
                 None
             }
             Command::NextThread | Command::PreviousThread => {

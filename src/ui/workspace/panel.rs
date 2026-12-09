@@ -352,7 +352,7 @@ impl Panel for WorkspacePanel {
         if let PanelKind::Browser(id) = self.kind {
             let owner = self.workspace.clone();
             let panel = cx.entity().downgrade();
-            return h_flex()
+            let tab = h_flex()
                 .id(SharedString::from(format!("browser-tab-{id}")))
                 .items_center()
                 .gap_1()
@@ -375,25 +375,16 @@ impl Panel for WorkspacePanel {
                             });
                             window.dispatch_action(Command::CloseThread.action(), cx);
                         }),
-                )
-                .into_any_element();
+                );
+            return self.tab_interactions(tab, cx);
         }
         if let PanelKind::Terminal(id) = self.kind {
             let close = self.workspace.clone();
-            let middle = close.clone();
-            return h_flex()
+            let tab = h_flex()
                 .gap_1()
                 .items_center()
                 .min_w_0()
                 .id(SharedString::from(format!("terminal-tab-{id}")))
-                .on_aux_click(move |event, window, cx| {
-                    if event.is_middle_click() {
-                        cx.stop_propagation();
-                        let _ = middle.update(cx, |workspace, cx| {
-                            workspace.close_terminal_tab(id, window, cx)
-                        });
-                    }
-                })
                 .child(title)
                 .child(
                     Button::new(SharedString::from(format!("close-terminal-{id}")))
@@ -407,8 +398,8 @@ impl Panel for WorkspacePanel {
                                 workspace.close_terminal_tab(id, window, cx)
                             });
                         }),
-                )
-                .into_any_element();
+                );
+            return self.tab_interactions(tab, cx);
         }
         let PanelKind::Thread(id) = self.kind else {
             return title.into_any_element();
@@ -448,7 +439,7 @@ impl Panel for WorkspacePanel {
                 reason: state.open_parent_reason(id),
             });
         let group = SharedString::from(format!("thread-tab-{id}"));
-        let (middle, close) = (self.workspace.clone(), self.workspace.clone());
+        let close = self.workspace.clone();
         let rename_input = self.workspace.upgrade().and_then(|workspace| {
             workspace
                 .read(cx)
@@ -459,7 +450,7 @@ impl Panel for WorkspacePanel {
                 })
         });
         let selector = group.clone();
-        h_flex()
+        let tab = h_flex()
             .id(group.clone())
             .debug_selector(move || selector.to_string())
             .group(group.clone())
@@ -467,14 +458,6 @@ impl Panel for WorkspacePanel {
             .items_center()
             .gap_1()
             .min_w_0()
-            .on_aux_click(move |event, window, cx| {
-                if event.is_middle_click() {
-                    cx.stop_propagation();
-                    let _ = middle.update(cx, |workspace, cx| {
-                        workspace.close_thread_tab(id, window, cx)
-                    });
-                }
-            })
             .children(activity::mark(
                 SharedString::from(format!("thread-tab-activity-{id}")),
                 activity,
@@ -531,8 +514,8 @@ impl Panel for WorkspacePanel {
                         .bottom(rems(-0.25))
                         .child(activity::sweep(cx)),
                 )
-            })
-            .into_any_element()
+            });
+        self.tab_interactions(tab, cx)
     }
     fn tab_name(&self, cx: &App) -> Option<SharedString> {
         match self.kind {
@@ -549,6 +532,76 @@ impl Panel for WorkspacePanel {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> PopupMenu {
+        let menu = self.kind_menu(menu, cx);
+        if self.kind.is_tab() {
+            self.close_tab_items(menu, cx)
+        } else {
+            menu
+        }
+    }
+}
+impl WorkspacePanel {
+    fn tab_interactions(&self, tab: Stateful<Div>, cx: &mut Context<Self>) -> AnyElement {
+        let kind = self.kind;
+        let owner = self.workspace.clone();
+        let panel = cx.entity().downgrade();
+        tab.test_support()
+            .on_aux_click(move |event, window, cx| {
+                if event.is_middle_click() {
+                    cx.stop_propagation();
+                    let _ = owner.update(cx, |workspace, cx| workspace.close_tab(kind, window, cx));
+                }
+            })
+            .context_menu(move |menu, window, cx| match panel.upgrade() {
+                Some(panel) => panel.update(cx, |panel, cx| panel.dropdown_menu(menu, window, cx)),
+                None => menu,
+            })
+            .into_any_element()
+    }
+    fn close_tab_items(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let kind = self.kind;
+        let target = self.tab_target();
+        let reason = |scope| {
+            self.workspace.upgrade().map_or_else(
+                || Some(tabs::NO_TAB_TO_CLOSE.to_owned()),
+                |workspace| {
+                    workspace
+                        .read(cx)
+                        .close_tabs_reason(target.as_ref(), scope, cx)
+                },
+            )
+        };
+        let (others, all) = (reason(TabScope::Others), reason(TabScope::All));
+        let run = |scope: Option<TabScope>| {
+            let owner = self.workspace.clone();
+            let target = target.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let _ = owner.update(cx, |workspace, cx| match (scope, target.clone()) {
+                    (Some(scope), Some(target)) => workspace.close_tabs(target, scope, window, cx),
+                    _ => workspace.close_tab(kind, window, cx),
+                });
+            }
+        };
+        menu.separator()
+            .item(
+                PopupMenuItem::new(Command::CloseThread.label())
+                    .action(Command::CloseThread.action())
+                    .on_click(run(None)),
+            )
+            .item(
+                PopupMenuItem::new(Command::CloseOtherTabs.label())
+                    .action(Command::CloseOtherTabs.action())
+                    .disabled(others.is_some())
+                    .on_click(run(Some(TabScope::Others))),
+            )
+            .item(
+                PopupMenuItem::new(Command::CloseAllTabs.label())
+                    .action(Command::CloseAllTabs.action())
+                    .disabled(all.is_some())
+                    .on_click(run(Some(TabScope::All))),
+            )
+    }
+    fn kind_menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
         let state = self.state.read(cx);
         match self.kind {
             PanelKind::Terminal(id) => {
@@ -582,10 +635,6 @@ impl Panel for WorkspacePanel {
                         },
                     )
                     .on_click(owned(Command::RestartTerminal)),
-                )
-                .item(
-                    PopupMenuItem::new(Command::CloseThread.label())
-                        .on_click(owned(Command::CloseThread)),
                 )
             }
             PanelKind::Thread(id) => {
@@ -642,13 +691,6 @@ impl Panel for WorkspacePanel {
                         }
                     })
                     .item(
-                        PopupMenuItem::new(Command::CloseThread.label())
-                            .action(Command::CloseThread.action())
-                            .on_click(targeted(|workspace, id, window, cx| {
-                                workspace.close_thread_tab(id, window, cx)
-                            })),
-                    )
-                    .item(
                         PopupMenuItem::new("Thread details").on_click(move |_, window, cx| {
                             let _ = details.update(cx, |workspace, cx| {
                                 if !workspace.state.read(cx).thread_in_active_space(id) {
@@ -703,8 +745,7 @@ impl Panel for WorkspacePanel {
             PanelKind::Browser(_) => menu
                 .menu(Command::NewBrowser.label(), Box::new(NewBrowser))
                 .menu(Command::BrowserAddress.label(), Box::new(BrowserAddress))
-                .menu(Command::BrowserReload.label(), Box::new(BrowserReload))
-                .menu(Command::CloseThread.label(), Box::new(CloseThread)),
+                .menu(Command::BrowserReload.label(), Box::new(BrowserReload)),
             PanelKind::Welcome => menu
                 .menu("New conversation", Box::new(NewConversation))
                 .menu(

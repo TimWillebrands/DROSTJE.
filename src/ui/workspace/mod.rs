@@ -15,6 +15,7 @@ pub mod projects;
 mod rename;
 mod sidebar_tabs;
 mod space;
+mod tabs;
 mod terminal;
 mod terminal_tabs;
 mod thread_panels;
@@ -46,7 +47,7 @@ use gpui_kit::{
         },
         h_flex,
         input::{InputEvent, InputState},
-        menu::{PopupMenu, PopupMenuItem},
+        menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
         notification::Notification,
         shimmer::ShimmerText,
         tooltip::Tooltip,
@@ -69,6 +70,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+pub(in crate::ui) use tabs::TabScope;
 use terminal::ThreadTerminal;
 pub(super) use terminal::thread_terminal_location;
 use terminal_tabs::*;
@@ -703,3 +705,6 @@ mod desktop_alerts_ui_tests;
 #[cfg(all(test, feature = "runtime-qa"))]
 #[path = "shutdown_ui_tests.rs"]
 mod shutdown_ui_tests;
+#[cfg(all(test, feature = "runtime-qa"))]
+#[path = "tabs_ui_tests.rs"]
+mod tabs_ui_tests;
