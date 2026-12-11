@@ -22,6 +22,7 @@ pub(super) struct Stream {
     head: u64,
     length: u64,
     linger: u64,
+    limit: u64,
     cycle: u64,
 }
 
@@ -43,7 +44,7 @@ fn scatter(a: u64, b: u64, c: u64) -> u64 {
 
 pub(super) fn glyph(column: usize, row: usize, tick: u64, weight: u8) -> u8 {
     let (column, row) = (column as u64, row as u64);
-    let turn = (tick + scatter(column, row, 0) % GLYPH_TICKS) / GLYPH_TICKS;
+    let turn = tick.saturating_add(scatter(column, row, 0) % GLYPH_TICKS) / GLYPH_TICKS;
     let lightest = u64::from(weight) * (RANKED.len() as u64 - GLYPH_SPREAD) / 255;
     RANKED[(lightest + scatter(column, row, turn + 1) % GLYPH_SPREAD) as usize]
 }
@@ -70,6 +71,7 @@ fn streams_since(
         Stream {
             head: head + onward,
             length,
+            limit: rows as u64 + onward,
             linger: (length * rain.linger()).min(cycle - 1),
             cycle,
         }
@@ -78,17 +80,26 @@ fn streams_since(
 
 pub(super) fn runoff(
     column: usize,
+    cutoff_rows: usize,
     rows: usize,
     stopped: u64,
     tick: u64,
     rain: Rain,
-) -> impl Iterator<Item = (usize, Fall)> {
-    let streams = streams_since(column, rows, stopped, tick - stopped, rain);
-    let first = streams.map(|stream| stream.head.saturating_sub(stream.length - 1));
-    let last = streams.map(|stream| stream.head + 1);
-    let start = first[0].min(first[1]).min(rows as u64) as usize;
-    let end = last[0].max(last[1]).min(rows as u64) as usize;
-    (start..end).map(move |row| (row, fall(&streams, row)))
+) -> (std::ops::Range<usize>, [Stream; STREAMS]) {
+    let streams = streams_since(column, cutoff_rows, stopped, tick - stopped, rain);
+    let (mut first, mut end) = (rows as u64, 0);
+    for stream in streams {
+        let tail = stream.linger.saturating_sub(1);
+        let limit = stream.limit.min(rows as u64);
+        for head in [stream.head, stream.head + stream.cycle] {
+            let start = head.saturating_sub(tail);
+            if start < limit {
+                first = first.min(start);
+                end = end.max((head + 1).min(limit));
+            }
+        }
+    }
+    (first.min(end) as usize..end as usize, streams)
 }
 
 fn fade(depth: u64, length: u64) -> u8 {
@@ -97,7 +108,10 @@ fn fade(depth: u64, length: u64) -> u8 {
 
 impl Stream {
     fn fall(self, row: usize) -> Fall {
-        let row = row as u64 % self.cycle;
+        let row = row as u64;
+        if row >= self.limit {
+            return Fall::default();
+        }
         let depth = if self.head >= row {
             self.head - row
         } else {

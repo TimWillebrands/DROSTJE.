@@ -20,7 +20,7 @@ use crate::{
 use gpui_kit::{
     assets::IconName as Lucide,
     component::{
-        ActiveTheme, Disableable, ElementExt, IconName, Sizable,
+        ActiveTheme, Disableable, IconName, Sizable,
         alert::Alert,
         button::{Button, ButtonVariants},
         collapsible::Collapsible,
@@ -128,6 +128,29 @@ fn render_content(
             None,
         );
     };
+    let session = state.conversations.get(&id);
+    if !thread.archived && !project.archived {
+        let started = thread.execution_started
+            || thread.submission.is_some()
+            || session.is_some_and(|session| {
+                session
+                    .messages
+                    .iter()
+                    .any(|message| matches!(message.role.as_str(), "user" | "assistant"))
+            });
+        let rain =
+            (!started).then(|| Rain::from_setting(state.snapshot.settings.get(RAIN_SETTING)));
+        history = history
+            .relative()
+            .debug_selector(|| "conversation-history".into())
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .child(ThreadBackdrop(rain)),
+            );
+    }
     let active = state.active_threads.contains(&id);
     let host_reason = state.thread_host_selection_reason(id).or_else(|| {
         (state.selected_thread != Some(id)).then(|| "Select this Conversation first.".to_owned())
@@ -173,15 +196,6 @@ fn render_content(
         );
     }
     let mut statuses: Vec<String> = Vec::new();
-    let session = state.conversations.get(&id);
-    let started = thread.execution_started
-        || thread.submission.is_some()
-        || session.is_some_and(|session| {
-            session
-                .messages
-                .iter()
-                .any(|message| matches!(message.role.as_str(), "user" | "assistant"))
-        });
     if let Some(session) = session {
         if let Some(error) = &session.error {
             history = history.child(inset(
@@ -190,26 +204,11 @@ fn render_content(
         }
         statuses = session.statuses.values().cloned().collect();
         history = history.child(
-            div()
-                .debug_selector(|| "conversation-transcript-area".into())
-                .relative()
-                .flex_1()
-                .min_h(rems(4.))
-                .min_w_0()
-                .child(div().absolute().size_full().overflow_hidden().child(
-                    ThreadBackdrop {
-                        rain:
-                            (!started).then(|| {
-                                Rain::from_setting(state.snapshot.settings.get(RAIN_SETTING))
-                            }),
-                        perch: transcript.read(cx).mascot.clone(),
-                    },
-                ))
-                .child(
-                    transcript
-                        .clone()
-                        .cached(StyleRefinement::default().absolute().size_full()),
-                ),
+            div().relative().flex_1().min_h(rems(4.)).min_w_0().child(
+                transcript
+                    .clone()
+                    .cached(StyleRefinement::default().absolute().size_full()),
+            ),
         );
         if state.is_untouched(thread) && state.switch_harness_reason_for(id).is_none() {
             let switch = owner.clone();
@@ -804,11 +803,6 @@ fn render_content(
         } else {
             9.
         } + queued_messages_height(thread, owner, cx);
-    let mascot = transcript.read(cx).mascot.clone();
-    let history = history
-        .relative()
-        .when(started, |pane| pane.child(mascot.element()))
-        .on_prepaint(move |bounds, _, _| mascot.measure_history(bounds));
     frame(
         layout,
         root,

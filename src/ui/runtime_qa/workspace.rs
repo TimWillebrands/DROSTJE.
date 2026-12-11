@@ -87,10 +87,19 @@ async fn empty_workspace_actions_stay_compact(cx: &mut TestAppContext) {
         visual.debug_bounds("wordmark").is_none(),
         "the Conversation replaced the empty workspace"
     );
-    assert!(
-        visual.debug_bounds("cootje").is_some(),
-        "the mascot greets an untouched Conversation"
-    );
+    let grid_bounds = |cx: &mut TestAppContext| {
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let grid = visual.debug_bounds("cootje").expect("the grid renders");
+        let history = visual.debug_bounds("conversation-history").unwrap();
+        let composer = visual.debug_bounds("composer-row").unwrap();
+        assert_eq!(grid, history, "the grid fills the entire history pane");
+        assert!(
+            (grid.bottom() - composer.top()).abs() < px(1.),
+            "the grid ends at the composer divider: {grid:?}, {composer:?}"
+        );
+        grid
+    };
+    grid_bounds(cx);
     let id = cx.read(|cx| fixture.state.read(cx).selected_thread.unwrap());
     until(
         cx,
@@ -122,17 +131,7 @@ async fn empty_workspace_actions_stay_compact(cx: &mut TestAppContext) {
         window.draw(cx).clear(cx);
     })
     .unwrap();
-    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
-    let backdrop = visual
-        .debug_bounds("cootje")
-        .expect("an unsent draft keeps the large mascot");
-    let composer = visual.debug_bounds("composer-content").unwrap();
-    assert!(backdrop.bottom() <= composer.top());
-    assert_eq!(
-        Some(backdrop),
-        visual.debug_bounds("conversation-transcript-area")
-    );
-    assert!(visual.debug_bounds("cootje-runoff").is_none());
+    let before_submit = grid_bounds(cx);
     fixture.state.update(cx, |state, cx| {
         let mut thread = state.conversation_thread().unwrap().clone();
         thread.execution_started = true;
@@ -145,17 +144,7 @@ async fn empty_workspace_actions_stay_compact(cx: &mut TestAppContext) {
         window.draw(cx).clear(cx);
     })
     .unwrap();
-    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
-    let runoff = visual
-        .debug_bounds("cootje-runoff")
-        .expect("the transcript keeps its falling rain");
-    assert_eq!(
-        Some(runoff),
-        visual.debug_bounds("conversation-transcript-area")
-    );
-    let launch = visual
-        .debug_bounds("cootje")
-        .expect("the mascot starts its descent");
+    assert_eq!(grid_bounds(cx), before_submit);
     smol::Timer::after(Duration::from_millis(650)).await;
     settle_frames(cx, &fixture);
     cx.update_window(fixture.window.into(), |_, window, cx| {
@@ -163,15 +152,7 @@ async fn empty_workspace_actions_stay_compact(cx: &mut TestAppContext) {
         window.draw(cx).clear(cx);
     })
     .unwrap();
-    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
-    let mascot = visual.debug_bounds("cootje").expect("the mascot lands");
-    let prompt = visual.debug_bounds("composer-row").unwrap();
-    assert!(launch.size.height > mascot.size.height && launch.center().y < mascot.center().y);
-    assert!(
-        mascot.top() < prompt.top() && (mascot.bottom() - prompt.top()).abs() < px(3.),
-        "mascot {mascot:?} must sit on the history/prompt divider {prompt:?}"
-    );
-    assert!(mascot.center().x < prompt.center().x);
+    assert_eq!(grid_bounds(cx), before_submit);
     cx.simulate_keystrokes(fixture.window.into(), commands::CLOSE_THREAD_KEY);
     until(
         cx,
