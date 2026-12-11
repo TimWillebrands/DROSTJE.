@@ -7,6 +7,7 @@
 #import <ghostty.h>
 #include "process_activity.h"
 #include "native_input.h"
+#include "native_clipboard.h"
 #include "backing_scale.h"
 
 extern bool drost_ghostty_config_command(ghostty_config_t, const char *const *, size_t);
@@ -35,7 +36,6 @@ extern const char *drost_ghostty_surface_expected_program(ghostty_surface_t);
 @end
 
 typedef void (*gpui_ghostty_wakeup_cb)(void *userdata);
-typedef bool (*gpui_ghostty_approve_clipboard_cb)(void *userdata, int operation, const char *text);
 
 typedef struct gpui_ghostty_surface {
     ghostty_config_t config;
@@ -65,29 +65,33 @@ static bool runtime_action(ghostty_app_t app, ghostty_target_s target, ghostty_a
     return false;
 }
 
-static bool runtime_read_clipboard(void *userdata, ghostty_clipboard_e location, void *request) {
-    (void)location;
+static ghostty_clipboard_read_result_e runtime_read_clipboard(
+    void *userdata, ghostty_clipboard_e location, void *request,
+    const char *const *mimes, size_t count, bool list
+) {
     gpui_ghostty_surface *state = userdata;
-    if (state->surface == NULL) return false;
-    NSString *text = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
-    if (text == nil) return false;
-    ghostty_surface_complete_clipboard_request(state->surface, text.UTF8String, request, false);
-    return true;
+    if (location != GHOSTTY_CLIPBOARD_STANDARD) return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED;
+    if (state->surface == NULL) return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE;
+    bool wants_text = gpui_ghostty_clipboard_wants_text(mimes, count);
+    if (!wants_text && !list) return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED;
+    NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+    bool available = [pasteboard availableTypeFromArray:@[NSPasteboardTypeString]] != nil;
+    NSString *text = wants_text ? [pasteboard stringForType:NSPasteboardTypeString] : @"";
+    gpui_ghostty_complete_text(state->surface, available ? text.UTF8String : NULL,
+        request, wants_text, list);
+    return GHOSTTY_CLIPBOARD_READ_STARTED;
 }
 
 static void runtime_confirm_read_clipboard(
     void *userdata,
-    const char *text,
+    const ghostty_clipboard_confirm_s *value,
     void *request,
     ghostty_clipboard_request_e kind
 ) {
     gpui_ghostty_surface *state = userdata;
-    if (state->surface != NULL) {
-        int operation = kind == GHOSTTY_CLIPBOARD_REQUEST_PASTE ? 0 : 1;
-        bool approved = state->approve_clipboard != NULL &&
-            state->approve_clipboard(state->wakeup_userdata, operation, text);
-        ghostty_surface_complete_clipboard_request(state->surface, approved ? text : "", request, true);
-    }
+    if (state->surface == NULL) return;
+    gpui_ghostty_confirm_clipboard(state->surface, value, request, kind,
+        state->approve_clipboard, state->wakeup_userdata);
 }
 
 static void runtime_write_clipboard(
@@ -101,9 +105,12 @@ static void runtime_write_clipboard(
     (void)location;
     for (size_t index = 0; index < count; index++) {
         if (strcmp(content[index].mime, "text/plain") != 0) continue;
-        if (confirm && (state->approve_clipboard == NULL ||
-            !state->approve_clipboard(state->wakeup_userdata, 2, content[index].data))) return;
-        NSString *text = [NSString stringWithUTF8String:content[index].data];
+        char *copy = gpui_ghostty_clipboard_text(&content[index]);
+        if (copy == NULL) return;
+        bool approved = !confirm || (state->approve_clipboard != NULL &&
+            state->approve_clipboard(state->wakeup_userdata, 2, copy));
+        NSString *text = approved ? [NSString stringWithUTF8String:copy] : nil;
+        free(copy);
         if (text == nil) return;
         NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
         [pasteboard clearContents];

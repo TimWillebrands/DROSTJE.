@@ -10,7 +10,7 @@ const NATIVE_CACHE_VERSION: &str = "2";
 const SHARED_CACHE_NAME: &str = "gpui-libghostty";
 const ZIG_SYSTEM_PACKAGE_DIR_ENV: &str = "GHOSTTY_ZIG_SYSTEM_PACKAGE_DIR";
 const GHOSTTY_BUILD_OPTIONS: &[&str] = &[
-    "-Dversion-string=1.3.2-dev",
+    "-Dversion-string=1.4.0",
     "-Dapp-runtime=none",
     "-Demit-xcframework=false",
     "-Demit-macos-app=false",
@@ -29,6 +29,8 @@ fn main() {
     println!("cargo:rerun-if-changed=shim/ghostty_surface_linux.c");
     println!("cargo:rerun-if-changed=shim/process_activity.h");
     println!("cargo:rerun-if-changed=shim/native_input.h");
+    println!("cargo:rerun-if-changed=shim/native_clipboard.h");
+    println!("cargo:rerun-if-changed=shim/native_frame.h");
     println!("cargo:rerun-if-changed=shim/backing_scale.h");
     println!("cargo:rerun-if-changed=vendor/ghostty");
     println!("cargo:rerun-if-env-changed=GHOSTTY_NATIVE_CACHE_DIR");
@@ -130,7 +132,7 @@ fn build_linux() {
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=ghostty-internal");
     println!("cargo:rustc-link-lib=static=gpui_ghostty_surface_linux");
-    for library in ["c++", "xml2", "dl", "pthread", "m"] {
+    for library in ["c++", "xml2", "EGL", "dl", "pthread", "m"] {
         println!("cargo:rustc-link-lib={library}");
     }
 }
@@ -387,7 +389,7 @@ fn build_ghostty(
     let status = status.unwrap_or_else(|error| {
         cleanup_build(&build_source, &staging_prefix);
         panic!(
-            "run Zig to build libghostty with {:?}: {error}; install Zig 0.16 or set ZIG",
+            "run Zig to build libghostty with {:?}: {error}; install Zig 0.17 or set ZIG",
             tools.zig
         )
     });
@@ -434,7 +436,7 @@ fn native_fingerprint(source: &Path, tools: &NativeTools) -> String {
         .output()
         .unwrap_or_else(|error| {
             panic!(
-                "read Zig version from {:?}: {error}; install Zig 0.16 or set ZIG",
+                "read Zig version from {:?}: {error}; install Zig 0.17 or set ZIG",
                 tools.zig
             )
         });

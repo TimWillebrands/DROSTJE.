@@ -16,7 +16,7 @@ Een **drost** hield vroeger de boel draaiende als de baas er even niet was. Hier
 
 Je hebt [Neovim](https://neovim.io) 0.12+, Git en minstens één ingelogde coding agent nodig. Voor Factory-runs heb je ook de Factory CLI, Docker en de agent-image nodig.
 
-De desktop-app bouw je voorlopig zelf. Installeer Rust stable, Zig 0.16, CMake, pkg-config, Python 3 en make. Op macOS heb je de Xcode-tools nodig; op Linux Wayland/EGL/OpenGL, fontconfig, libxml2 en libc++ van LLVM 21 of nieuwer.
+De desktop-app bouw je voorlopig zelf. Installeer Rust stable, Zig 0.17, CMake, pkg-config, Python 3 en make. Op macOS heb je de Xcode-tools nodig; op Linux Wayland/EGL/OpenGL, fontconfig, libxml2 en libc++ van LLVM 21 of nieuwer.
 
 ```sh
 ./install.sh

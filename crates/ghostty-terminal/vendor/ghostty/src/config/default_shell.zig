@@ -6,7 +6,7 @@ const builtin = @import("builtin");
 pub fn argv(alloc: std.mem.Allocator, shell: [:0]const u8) ![]const [:0]const u8 {
     // macOS login(1) uses -l to preserve cwd, which disables its automatic
     // login-shell argv[0]. Ask the shell itself to load login profiles.
-    const login = builtin.os.tag.isDarwin();
+    const login = builtin.target.os.tag.isDarwin();
     const args = try alloc.alloc([:0]const u8, if (login) 2 else 1);
     args[0] = shell;
     if (login) args[1] = "-l";
@@ -14,7 +14,7 @@ pub fn argv(alloc: std.mem.Allocator, shell: [:0]const u8) ![]const [:0]const u8
 }
 
 test "macOS default shell loads login profile before interactive configuration" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    if (builtin.target.os.tag != .macos) return error.SkipZigTest;
     const testing = std.testing;
     const alloc = testing.allocator;
     var tmp = testing.tmpDir(.{});

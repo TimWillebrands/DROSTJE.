@@ -34,7 +34,7 @@ export fn drost_ghostty_config_command(self: *Config, argv: [*]const [*:0]const 
     const alloc = self.arenaAlloc();
     const args = alloc.alloc([:0]const u8, argc) catch return false;
     for (argv[0..argc], 0..) |arg, i| {
-        args[i] = alloc.dupeZ(u8, std.mem.span(arg)) catch return false;
+        args[i] = alloc.dupeSentinel(u8, std.mem.span(arg), 0) catch return false;
     }
     self.command = .{ .direct = args };
     self.@"wait-after-command" = false;

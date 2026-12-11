@@ -10,6 +10,10 @@
 #include <ghostty.h>
 #include "process_activity.h"
 #include "native_input.h"
+#include "native_clipboard.h"
+#include "native_frame.h"
+
+extern void drost_ghostty_surface_take_frame(ghostty_surface_t, void *, void (*)(void *, const uint8_t *, size_t, uint32_t, uint32_t));
 
 extern bool drost_ghostty_config_command(ghostty_config_t, const char *const *, size_t);
 extern void drost_ghostty_config_theme(ghostty_config_t, const uint8_t *);
@@ -20,7 +24,6 @@ extern const char *drost_ghostty_surface_expected_program(ghostty_surface_t);
 typedef bool (*gpui_ghostty_make_current_cb)(void *userdata);
 typedef void (*gpui_ghostty_context_cb)(void *userdata);
 typedef void (*gpui_ghostty_wakeup_cb)(void *userdata);
-typedef bool (*gpui_ghostty_approve_clipboard_cb)(void *userdata, int operation, const char *text);
 
 typedef struct gpui_ghostty_surface {
     ghostty_config_t config;
@@ -37,6 +40,7 @@ typedef struct gpui_ghostty_surface {
     ghostty_clipboard_e clipboard_location;
     char *clipboard_write;
     ghostty_clipboard_e clipboard_write_location;
+    gpui_ghostty_frame frame;
     uint32_t width;
     uint32_t height;
     _Atomic bool alive;
@@ -48,26 +52,6 @@ static void *egl_library;
 static void *gl_library;
 typedef void (*egl_proc)(void);
 typedef egl_proc (*egl_get_proc_address_fn)(const char *name);
-typedef void (*gl_pixel_store_i_fn)(unsigned int name, int value);
-typedef void (*gl_read_buffer_fn)(unsigned int buffer);
-typedef void (*gl_read_pixels_fn)(
-    int x,
-    int y,
-    int width,
-    int height,
-    unsigned int format,
-    unsigned int type,
-    void *pixels
-);
-typedef unsigned int (*gl_get_error_fn)(void);
-
-enum {
-    GPUI_GL_BACK = 0x0405,
-    GPUI_GL_PACK_ALIGNMENT = 0x0D05,
-    GPUI_GL_BGRA = 0x80E1,
-    GPUI_GL_UNSIGNED_BYTE = 0x1401,
-};
-
 static egl_get_proc_address_fn egl_get_proc_address;
 
 static void initialize_ghostty(void) {
@@ -99,42 +83,38 @@ static void runtime_wakeup(void *userdata) {
 
 static bool runtime_action(ghostty_app_t app, ghostty_target_s target, ghostty_action_s action) {
     (void)app;
-    if (action.tag != GHOSTTY_ACTION_RENDER ||
-        target.tag != GHOSTTY_TARGET_SURFACE ||
-        target.target.surface == NULL) {
-        return false;
-    }
-
+    if (action.tag != GHOSTTY_ACTION_RENDER || target.tag != GHOSTTY_TARGET_SURFACE ||
+        target.target.surface == NULL) return false;
     gpui_ghostty_surface *state = ghostty_surface_userdata(target.target.surface);
-    if (state == NULL || !state->make_current(state->platform_userdata)) return false;
-    ghostty_surface_draw(target.target.surface);
-    state->swap_buffers(state->platform_userdata);
-    state->clear_current(state->platform_userdata);
-    return true;
-}
-
-static bool runtime_read_clipboard(void *userdata, ghostty_clipboard_e location, void *request) {
-    gpui_ghostty_surface *state = userdata;
-    if (state->clipboard_request != NULL) return false;
-    state->clipboard_request = request;
-    state->clipboard_location = location;
+    if (state == NULL) return false;
     runtime_wakeup(state);
     return true;
 }
 
+static ghostty_clipboard_read_result_e runtime_read_clipboard(
+    void *userdata, ghostty_clipboard_e location, void *request,
+    const char *const *mimes, size_t count, bool list
+) {
+    gpui_ghostty_surface *state = userdata;
+    if (state->clipboard_request != NULL) return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE;
+    bool wants_text = gpui_ghostty_clipboard_wants_text(mimes, count);
+    if (!wants_text || list) return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED;
+    state->clipboard_request = request;
+    state->clipboard_location = location;
+    runtime_wakeup(state);
+    return GHOSTTY_CLIPBOARD_READ_STARTED;
+}
+
 static void runtime_confirm_read_clipboard(
     void *userdata,
-    const char *text,
+    const ghostty_clipboard_confirm_s *value,
     void *request,
     ghostty_clipboard_request_e kind
 ) {
     gpui_ghostty_surface *state = userdata;
-    if (state->surface != NULL) {
-        int operation = kind == GHOSTTY_CLIPBOARD_REQUEST_PASTE ? 0 : 1;
-        bool approved = state->approve_clipboard != NULL &&
-            state->approve_clipboard(state->wakeup_userdata, operation, text);
-        ghostty_surface_complete_clipboard_request(state->surface, approved ? text : "", request, true);
-    }
+    if (state->surface == NULL) return;
+    gpui_ghostty_confirm_clipboard(state->surface, value, request, kind,
+        state->approve_clipboard, state->wakeup_userdata);
 }
 
 static void runtime_write_clipboard(
@@ -147,10 +127,13 @@ static void runtime_write_clipboard(
     gpui_ghostty_surface *state = userdata;
     for (size_t index = 0; index < count; index++) {
         if (strcmp(content[index].mime, "text/plain") != 0) continue;
-        if (confirm && (state->approve_clipboard == NULL ||
-            !state->approve_clipboard(state->wakeup_userdata, 2, content[index].data))) return;
-        char *copy = strdup(content[index].data);
+        char *copy = gpui_ghostty_clipboard_text(&content[index]);
         if (copy == NULL) return;
+        if (confirm && (state->approve_clipboard == NULL ||
+            !state->approve_clipboard(state->wakeup_userdata, 2, copy))) {
+            free(copy);
+            return;
+        }
         free(state->clipboard_write);
         state->clipboard_write = copy;
         state->clipboard_write_location = location;
@@ -259,6 +242,7 @@ void gpui_ghostty_surface_linux_free(gpui_ghostty_surface *state) {
     if (state->app != NULL) ghostty_app_free(state->app);
     if (state->config != NULL) ghostty_config_free(state->config);
     free(state->clipboard_write);
+    free(state->frame.pixels);
     if (current) state->clear_current(state->platform_userdata);
     free(state);
 }
@@ -314,6 +298,12 @@ void gpui_ghostty_surface_linux_theme(gpui_ghostty_surface *state, const uint8_t
     ghostty_surface_refresh(state->surface);
 }
 
+static void receive_frame(void *userdata, const uint8_t *rgba, size_t length, uint32_t width, uint32_t height) {
+    gpui_ghostty_surface *state = userdata;
+    if (width != state->width || height != state->height) return;
+    gpui_ghostty_frame_update(&state->frame, rgba, length, width, height);
+}
+
 bool gpui_ghostty_surface_linux_snapshot(
     gpui_ghostty_surface *state,
     uint8_t *pixels,
@@ -326,50 +316,16 @@ bool gpui_ghostty_surface_linux_snapshot(
     *width = 0;
     *height = 0;
     *length = 0;
-    if (state == NULL || state->surface == NULL || state->width == 0 || state->height == 0 ||
-        state->width > INT_MAX || state->height > INT_MAX ||
-        state->width > SIZE_MAX / 4 / state->height) {
-        return false;
+    if (state == NULL || state->surface == NULL) return false;
+    drost_ghostty_surface_take_frame(state->surface, state, receive_frame);
+    if (state->frame.width != state->width || state->frame.height != state->height) return true;
+    *width = state->frame.width;
+    *height = state->frame.height;
+    *length = state->frame.length;
+    if (pixels != NULL && capacity >= *length && *length > 0) {
+        memcpy(pixels, state->frame.pixels, *length);
     }
-
-    size_t byte_length = (size_t)state->width * state->height * 4;
-    *width = state->width;
-    *height = state->height;
-    *length = byte_length;
-    if (pixels == NULL || capacity < byte_length) return true;
-
-    gl_pixel_store_i_fn pixel_store = NULL;
-    gl_read_buffer_fn read_buffer = NULL;
-    gl_read_pixels_fn read_pixels = NULL;
-    gl_get_error_fn get_error = NULL;
-    egl_proc symbol = opengl_get_proc_address("glPixelStorei");
-    memcpy(&pixel_store, &symbol, sizeof(pixel_store));
-    symbol = opengl_get_proc_address("glReadBuffer");
-    memcpy(&read_buffer, &symbol, sizeof(read_buffer));
-    symbol = opengl_get_proc_address("glReadPixels");
-    memcpy(&read_pixels, &symbol, sizeof(read_pixels));
-    symbol = opengl_get_proc_address("glGetError");
-    memcpy(&get_error, &symbol, sizeof(get_error));
-    if (pixel_store == NULL || read_buffer == NULL || read_pixels == NULL || get_error == NULL ||
-        !state->make_current(state->platform_userdata)) {
-        return false;
-    }
-    ghostty_surface_draw(state->surface);
-    while (get_error() != 0) {}
-    pixel_store(GPUI_GL_PACK_ALIGNMENT, 1);
-    read_buffer(GPUI_GL_BACK);
-    read_pixels(
-        0,
-        0,
-        (int)state->width,
-        (int)state->height,
-        GPUI_GL_BGRA,
-        GPUI_GL_UNSIGNED_BYTE,
-        pixels
-    );
-    unsigned int error = get_error();
-    state->clear_current(state->platform_userdata);
-    return error == 0;
+    return true;
 }
 
 void *gpui_ghostty_surface_linux_take_clipboard_read(
@@ -389,7 +345,7 @@ void gpui_ghostty_surface_linux_complete_clipboard_read(
     const char *text
 ) {
     if (state != NULL && state->surface != NULL && request != NULL && text != NULL) {
-        ghostty_surface_complete_clipboard_request(state->surface, text, request, false);
+        gpui_ghostty_complete_text(state->surface, text, request, true, false);
     }
 }
 
