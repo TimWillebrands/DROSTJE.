@@ -3,11 +3,10 @@ use super::{
     edges::Edges,
     field::Touch,
     poses::{Poses, Shot},
-    rain::{self, Fall},
-    tracers,
+    rain::{self, Automaton, Fall},
     tuning::Rain,
 };
-use std::{cell::OnceCell, ops::Range};
+use std::cell::OnceCell;
 
 const LIFT: u32 = 190;
 const HOT_ABOVE: u32 = 170;
@@ -37,6 +36,13 @@ struct Figure {
     rows: usize,
 }
 
+impl Figure {
+    fn contains(self, column: usize, row: usize) -> bool {
+        (self.left..self.left + self.columns).contains(&column)
+            && (self.top..self.top + self.rows).contains(&row)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Stage {
     pub(super) columns: usize,
@@ -45,7 +51,7 @@ pub(super) struct Stage {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Shade {
+struct Shade {
     glow: u8,
     cover: u8,
     covered: u8,
@@ -81,7 +87,7 @@ impl Polarity {
 }
 
 impl Shade {
-    pub(super) fn of(touch: Touch, polarity: Polarity) -> Self {
+    fn of(touch: Touch, polarity: Polarity) -> Self {
         Self {
             glow: polarity.glow(touch).min(255) as u8,
             cover: touch.covered.max(touch.rim),
@@ -92,46 +98,53 @@ impl Shade {
     }
 }
 
-pub(super) fn held(shade: Shade) -> Option<(u8, u8)> {
+fn held(shade: Shade) -> Option<(u8, u8)> {
     (u32::from(shade.glow) >= FAINTEST).then_some((shade.glow, shade.pale))
 }
 
-pub(super) fn lit(shade: Shade, fall: Fall, gain: u8, tuning: Rain) -> Option<(u8, u8)> {
-    let ghost = tuning.ghost();
-    let gain = u32::from(gain);
-    let (open, lingering) = (
-        u32::from(fall.open) * gain / 255,
-        u32::from(fall.lingering) * gain / 255,
-    );
-    let cover = u32::from(shade.cover);
-    let sky = open * tuning.open_sky() / 255 * (255 - cover) / 255;
-    let figure = u32::from(shade.glow) * (ghost + (255 - ghost) * lingering / 255) / 255;
-    if fall.head && gain > 0 {
-        let flash = (160 + cover * 95 / 255) * gain / 255;
-        return Some((flash.max(sky + figure).min(255) as u8, 255));
-    }
-    let strength = (sky + figure).min(255);
-    let hot = (lingering * u32::from(shade.covered) / 255).saturating_sub(HOT_ABOVE) * 2;
-    (strength >= FAINTEST).then_some((
-        strength as u8,
-        hot.max(u32::from(shade.pale)).min(255) as u8,
-    ))
+struct Lighting {
+    gain: u32,
+    ghost: u32,
+    sky: u32,
+    draining: bool,
 }
 
-fn draining(shade: Shade, fall: Fall, gain: u8, tuning: Rain) -> Option<(u8, u8)> {
-    if fall == Fall::default() {
-        return held(shade);
+impl Lighting {
+    fn new(gain: u8, tuning: Rain, draining: bool) -> Self {
+        Self {
+            gain: u32::from(gain),
+            ghost: if draining { 255 } else { tuning.ghost() },
+            sky: tuning.open_sky(),
+            draining,
+        }
     }
-    let reflection = u32::from(255 - shade.glow)
-        * u32::from(shade.cover)
-        * u32::from(fall.lingering)
-        * u32::from(gain)
-        / 255u32.pow(3);
-    sparkle(
-        lit(shade, fall, gain, tuning),
-        (shade.glow + reflection as u8, shade.pale),
-        255,
-    )
+
+    fn dry(&self, shade: Shade) -> Option<(u8, u8)> {
+        let strength = u32::from(shade.glow) * self.ghost / 255;
+        (strength >= FAINTEST).then_some((strength as u8, shade.pale))
+    }
+
+    fn wet(&self, shade: Shade, fall: Fall) -> Option<(u8, u8)> {
+        let scale = |level| u32::from(level) * self.gain / 255;
+        let lingering = scale(fall.lingering);
+        let cover = u32::from(shade.cover);
+        let sky = scale(fall.open) * self.sky / 255 * (255 - cover) / 255;
+        let glow = u32::from(shade.glow);
+        let figure = glow * (self.ghost + (255 - self.ghost) * lingering / 255) / 255;
+        let tracer = scale(fall.tracer);
+        let mut strength = (sky + figure).max(tracer);
+        let hot = (lingering * u32::from(shade.covered) / 255).saturating_sub(HOT_ABOVE) * 2;
+        let mut white = u32::from(shade.pale).max(hot).max(tracer);
+        if self.draining {
+            let reflection = (255 - glow) * cover * lingering / (255 * 255);
+            strength = strength.max(glow + reflection);
+        }
+        if fall.head && self.gain > 0 {
+            strength = strength.max((160 + cover * 95 / 255) * self.gain / 255);
+            white = 255;
+        }
+        (strength >= FAINTEST).then_some((strength.min(255) as u8, white as u8))
+    }
 }
 
 impl Ink {
@@ -226,12 +239,6 @@ impl Stage {
             .map(|figure| (figure.left, figure.top, figure.columns, figure.rows))
     }
 
-    fn span(self) -> Range<usize> {
-        self.figure.map_or(0..0, |figure| {
-            figure.left..(figure.left + figure.columns).min(self.columns)
-        })
-    }
-
     pub(super) fn plate(self, poses: &Poses, shot: Shot, polarity: Polarity) -> Plate {
         let mut shades = Vec::new();
         if let Some(f) = self.figure {
@@ -264,135 +271,79 @@ impl Stage {
 impl Plate {
     fn shade(&self, column: usize, row: usize) -> Shade {
         if let Some(f) = self.stage.figure
-            && (f.left..f.left + f.columns).contains(&column)
-            && (f.top..f.top + f.rows).contains(&row)
+            && f.contains(column, row)
         {
             return self.shades[(row - f.top) * f.columns + column - f.left];
         }
         Shade::default()
     }
 
-    fn edges(&self) -> &Edges {
-        self.edges.get_or_init(|| {
-            let Stage { columns, rows, .. } = self.stage;
-            let mut signal = vec![0; columns * rows];
-            if let Some(f) = self.stage.figure {
-                for (y, line) in self.shades.chunks_exact(f.columns).enumerate() {
-                    let start = (f.top + y) * columns + f.left;
-                    for (dst, shade) in signal[start..].iter_mut().zip(line) {
-                        *dst = shade.edge;
-                    }
-                }
-            }
-            Edges::detect(&signal, columns, rows)
-        })
-    }
-
-    fn sparks(&self, tick: u64, tuning: Rain) -> Vec<(usize, (u8, u8))> {
-        let stage = self.stage;
-        if stage.span().is_empty() {
-            return Vec::new();
+    pub(super) fn edge(&self, column: isize, row: isize) -> bool {
+        let Some(f) = self.stage.figure else {
+            return false;
+        };
+        let left = f.left.saturating_sub(1);
+        let top = f.top.saturating_sub(1);
+        let right = (f.left + f.columns + 1).min(self.stage.columns);
+        let bottom = (f.top + f.rows + 1).min(self.stage.rows);
+        if !(left as isize..right as isize).contains(&column)
+            || !(top as isize..bottom as isize).contains(&row)
+        {
+            return false;
         }
-        let trail = tuning.trail();
-        let mut sparks: Vec<(usize, (u8, u8))> =
-            tracers::trails(self.edges(), stage.span(), stage.rows, tick, tuning)
-                .into_iter()
-                .flat_map(|cells| {
-                    cells
-                        .into_iter()
-                        .rev()
-                        .enumerate()
-                        .map(move |(age, (column, row))| {
-                            (column * stage.rows + row, spark_at(age, trail))
-                        })
+        self.edges
+            .get_or_init(|| {
+                Edges::detect(right - left, bottom - top, |x, y| {
+                    self.shade(left + x, top + y).edge
                 })
-                .collect();
-        sparks.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-        sparks.dedup_by_key(|spark| spark.0);
-        sparks
+            })
+            .at(column - left as isize, row - top as isize)
     }
 
-    pub(super) fn figure(&self, tick: u64, mut put: impl FnMut(usize, usize, Ink)) {
+    fn paint_figure(
+        &self,
+        tick: u64,
+        mut light: impl FnMut(usize, usize, Shade) -> Option<(u8, u8)>,
+        mut put: impl FnMut(usize, usize, Ink),
+    ) {
         let Some(f) = self.stage.figure else { return };
         for (dy, line) in self.shades.chunks_exact(f.columns).enumerate() {
             let row = f.top + dy;
             for (dx, &shade) in line.iter().enumerate() {
-                if let Some(light) = held(shade) {
-                    let column = f.left + dx;
+                let column = f.left + dx;
+                if let Some(light) = light(column, row, shade) {
                     put(column, row, Ink::at(column, row, tick, light));
                 }
             }
         }
     }
 
-    pub(super) fn runoff(
-        &self,
-        (cutoff_columns, cutoff_rows): (usize, usize),
-        stopped: u64,
-        tick: u64,
-        tuning: Rain,
-        gain: u8,
-        mut put: impl FnMut(usize, usize, Ink),
-    ) -> bool {
-        if gain == 0 {
-            self.figure(tick, put);
-            return false;
-        }
-        let Stage {
-            columns,
-            rows,
-            figure,
-        } = self.stage;
-        let mut active = false;
-        for column in 0..columns {
-            let mut dry = figure
-                .filter(|f| (f.left..f.left + f.columns).contains(&column))
-                .map_or(0..0, |f| f.top..f.top + f.rows);
-            let mut paint = |row, light| {
-                if let Some(light) = light {
-                    put(column, row, Ink::at(column, row, tick, light));
-                }
-            };
-            if column < cutoff_columns {
-                let (wet, streams) = rain::runoff(column, cutoff_rows, rows, stopped, tick, tuning);
-                active |= !wet.is_empty();
-                for row in dry.start..dry.end.min(wet.start) {
-                    paint(row, held(self.shade(column, row)));
-                }
-                dry.start = dry.start.max(wet.end);
-                for row in wet {
-                    let fall = rain::fall(&streams, row);
-                    paint(row, draining(self.shade(column, row), fall, gain, tuning));
-                }
-            }
-            for row in dry {
-                paint(row, held(self.shade(column, row)));
-            }
-        }
-        active
+    pub(super) fn figure(&self, tick: u64, put: impl FnMut(usize, usize, Ink)) {
+        self.paint_figure(tick, |_, _, shade| held(shade), put);
     }
 
-    pub(super) fn rain(
+    pub(super) fn paint_weather(
         &self,
+        automaton: &Automaton,
         tick: u64,
         gain: u8,
         tuning: Rain,
+        draining: bool,
         mut put: impl FnMut(usize, usize, Ink),
     ) {
-        let Stage { columns, rows, .. } = self.stage;
-        let sparks = self.sparks(tick, tuning);
-        let mut next_spark = sparks.iter().peekable();
-        for column in 0..columns {
-            let streams = rain::streams(column, rows, tick, tuning);
-            for row in 0..rows {
-                let spark = next_spark
-                    .next_if(|&&(ix, _)| ix == column * rows + row)
-                    .map_or((0, 0), |&(_, spark)| spark);
-                let fall = rain::fall(&streams, row);
-                let drop = lit(self.shade(column, row), fall, gain, tuning);
-                if let Some(light) = sparkle(drop, spark, gain) {
-                    put(column, row, Ink::at(column, row, tick, light));
-                }
+        let lighting = Lighting::new(gain, tuning, draining);
+        self.paint_figure(
+            tick,
+            |x, y, shade| {
+                lighting
+                    .dry(shade)
+                    .filter(|_| automaton.at(x, y) == Fall::default())
+            },
+            &mut put,
+        );
+        for (x, y, fall) in automaton.wet() {
+            if let Some(light) = lighting.wet(self.shade(x, y), fall) {
+                put(x, y, Ink::at(x, y, tick, light));
             }
         }
     }
@@ -402,34 +353,18 @@ fn edge_signal(touch: Touch) -> u8 {
     (u32::from(touch.covered) * (77 + u32::from(touch.lit) * 178 / 255) / 255) as u8
 }
 
-fn spark_at(age: usize, trail: usize) -> (u8, u8) {
-    if age == 0 {
-        return (255, 255);
-    }
-    let trail = trail.max(1) as u32;
-    let left = trail.saturating_sub(age as u32);
-    ((40 + 200 * left / trail) as u8, (220 * left / trail) as u8)
-}
-
-fn sparkle(drop: Option<(u8, u8)>, (spark, hot): (u8, u8), gain: u8) -> Option<(u8, u8)> {
-    let scale = |value: u8| (u32::from(value) * u32::from(gain) / 255) as u8;
-    let (spark, hot) = (scale(spark), scale(hot));
-    match drop {
-        Some((strength, white)) => Some((strength.max(spark), white.max(hot))),
-        None => (u32::from(spark) >= FAINTEST).then_some((spark, hot)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{FAINTEST, FEWEST_ROWS, Polarity, Rain, Shade, Stage, edge_signal, held, sparkle};
+    use super::{
+        Edges, FEWEST_ROWS, Ink, Lighting, Polarity, Rain, Shade, Stage, edge_signal, held,
+    };
     use crate::ui::conversation::cootje::{
         field::Touch,
         poses::{Pose, Poses, Shot},
-        rain::{self, Fall},
+        rain::{Automaton, Fall},
         tuning::RainKnob,
     };
-    use std::sync::LazyLock;
+    use std::{collections::BTreeMap, sync::LazyLock};
 
     static POSES: LazyLock<Poses> =
         LazyLock::new(|| Poses::bundled().expect("the bundled poses decode"));
@@ -458,35 +393,33 @@ mod tests {
         head: false,
         open: 0,
         lingering: 0,
+        tracer: 0,
     };
     const TRAIL: Fall = Fall {
         head: false,
         open: 128,
         lingering: 220,
+        ..DRY
     };
     const LINGERING: Fall = Fall {
         head: false,
         open: 0,
         lingering: 120,
+        ..DRY
     };
     const HEAD: Fall = Fall {
         head: true,
         open: 255,
         lingering: 255,
+        ..DRY
     };
-
-    const SPARK_TRAIL: usize = 12;
 
     fn dark(touch: Touch) -> Shade {
         Shade::of(touch, DARK)
     }
 
     fn lit(shade: Shade, fall: Fall, gain: u8) -> Option<(u8, u8)> {
-        super::lit(shade, fall, gain, Rain::default())
-    }
-
-    fn spark_at(age: usize) -> (u8, u8) {
-        super::spark_at(age, SPARK_TRAIL)
+        Lighting::new(gain, Rain::default(), false).wet(shade, fall)
     }
 
     #[test]
@@ -508,116 +441,63 @@ mod tests {
     }
 
     #[test]
-    fn runoff_starts_as_live_open_sky_and_finishes_after_the_last_tail() {
-        let (columns, rows) = (32, 16);
-        let stage = Stage::new(columns, rows, ASPECT, None);
-        let plate = stage.plate(&POSES, Shot::Hold(Pose::Wave), DARK);
-        let tuning = Rain::default()
-            .with(RainKnob::Speed, 10.)
-            .with(RainKnob::DropLength, 400.);
-        let stopped = 97;
-        let mut live = Vec::new();
-        plate.rain(stopped, 255, tuning, |x, y, ink| live.push((x, y, ink)));
-        assert!(!live.is_empty());
-        let mut onset = Vec::new();
-        let visible = plate.runoff(
-            (columns, rows),
-            stopped,
-            stopped,
-            tuning,
-            255,
-            |x, y, ink| {
-                onset.push((x, y, ink));
-            },
-        );
-        assert!(visible);
-        assert_eq!(onset, live);
-        for tick in [stopped + 4_000, u64::MAX] {
-            let visible = plate.runoff((columns, rows), stopped, tick, tuning, 255, |_, _, _| {
-                panic!("finished runoff must stay dry")
-            });
-            assert!(!visible);
-        }
-    }
-
-    #[test]
-    fn resizing_during_runoff_preserves_existing_drops_and_never_seeds_new_columns() {
-        let size = (24, 16);
-        let stopped = 73;
-        let frame = |columns, rows, tick| {
-            let plate = Stage::new(columns, rows, ASPECT, Some(0.)).plate(
-                &POSES,
-                Shot::Hold(Pose::Wave),
-                DARK,
-            );
-            let mut cells = Vec::new();
-            plate.runoff(size, stopped, tick, Rain::default(), 255, |x, y, ink| {
-                cells.push((x, y, ink));
-            });
-            cells
-        };
-        for tick in [stopped, stopped + 4, stopped + 11] {
-            let original = frame(size.0, size.1, tick);
-            assert!(!original.is_empty());
-            let mut expanded = frame(size.0 * 2, size.1 * 3, tick);
-            assert!(expanded.iter().all(|&(x, _, _)| x < size.0));
-            if tick == stopped {
-                assert!(expanded.iter().all(|&(_, y, _)| y < size.1));
-            }
-            expanded.retain(|&(_, y, _)| y < size.1);
-            assert_eq!(expanded, original);
-            assert_eq!(
-                frame(size.0 / 2, size.1 / 2, tick),
-                original
-                    .into_iter()
-                    .filter(|&(x, y, _)| x < size.0 / 2 && y < size.1 / 2)
-                    .collect::<Vec<_>>(),
-            );
-        }
-    }
-
-    #[test]
-    fn runoff_lights_the_current_silhouette_once_and_leaves_only_the_dry_figure() {
-        let size = (100, 54);
-        let tuning = Rain::default();
-        let stage = Stage::landing(size.0, size.1, ASPECT, 10, 0.5);
+    fn rain_and_runoff_paint_wet_sky_and_the_current_figure_once_per_cell() {
+        let stage = Stage::landing(80, 36, ASPECT, 10, 0.5);
         let plate = stage.plate(&POSES, Shot::Hold(Pose::Scribe), DARK);
-        let stopped = 43;
-        let mut cells = std::collections::BTreeMap::new();
-        assert!(
-            plate.runoff(size, stopped, stopped, tuning, 255, |x, y, ink| {
+        let tuning = Rain::default();
+        let mut weather = Automaton::default();
+        weather.resize(stage.columns, stage.rows);
+        for _ in 0..96 {
+            weather.step(true, tuning, |x, y| plate.edge(x, y));
+        }
+        for draining in [false, true] {
+            let mut cells = BTreeMap::new();
+            plate.paint_weather(&weather, 96, 255, tuning, draining, |x, y, ink| {
                 assert!(cells.insert((x, y), ink).is_none());
-            })
-        );
-        let (mut lit_heads, mut lingering) = (0, 0);
-        plate.figure(stopped, |x, y, dry| {
-            let wet = cells[&(x, y)];
-            let fall = rain::fall(&rain::streams(x, size.1, stopped, tuning), y);
-            if fall.head && plate.shade(x, y).covered == 255 {
-                assert_eq!((wet.strength, wet.white), (255, 255));
-                lit_heads += 1;
+            });
+            let lighting = Lighting::new(255, tuning, draining);
+            let (mut wet_sky, mut wet_body) = (false, false);
+            for y in 0..stage.rows {
+                for x in 0..stage.columns {
+                    let shade = plate.shade(x, y);
+                    let fall = weather.at(x, y);
+                    let expected = if fall == DRY {
+                        lighting.dry(shade)
+                    } else {
+                        let light = lighting.wet(shade, fall);
+                        wet_sky |= shade.cover == 0 && light.is_some();
+                        wet_body |= shade.cover > 0 && light != lighting.dry(shade);
+                        light
+                    };
+                    assert_eq!(
+                        cells.remove(&(x, y)),
+                        expected.map(|l| Ink::at(x, y, 96, l))
+                    );
+                }
             }
-            if fall.open == 0
-                && fall.lingering >= 64
-                && plate.shade(x, y).covered >= 128
-                && dry.strength < 240
-            {
-                assert!(wet.strength > dry.strength);
-                lingering += 1;
-            }
+            assert!(cells.is_empty() && wet_sky && wet_body);
+        }
+    }
+
+    #[test]
+    fn a_dry_landing_leaves_only_the_changing_figure() {
+        let stage = Stage::landing(100, 54, ASPECT, 10, 0.75);
+        let plate = stage.plate(&POSES, Shot::Hold(Pose::Scribe), DARK);
+        let mut weather = Automaton::default();
+        weather.resize(stage.columns, stage.rows);
+        let mut landing = BTreeMap::new();
+        plate.paint_weather(&weather, 19, 255, Rain::default(), true, |x, y, ink| {
+            assert!(landing.insert((x, y), ink).is_none());
         });
-        assert!(lit_heads > 0 && lingering > 0);
-        let tick = stopped + 500;
-        cells.clear();
-        assert!(
-            !plate.runoff(size, stopped, tick, tuning, 255, |x, y, ink| {
-                assert!(cells.insert((x, y), ink).is_none());
-            })
-        );
-        plate.figure(tick, |x, y, ink| {
-            assert_eq!(cells.remove(&(x, y)), Some(ink))
+        assert!(!landing.is_empty());
+        plate.figure(19, |x, y, ink| {
+            assert_eq!(landing.remove(&(x, y)), Some(ink))
         });
-        assert!(cells.is_empty());
+        assert!(landing.is_empty());
+        let reflection = Lighting::new(255, Rain::default(), true)
+            .wet(dark(BODY), LINGERING)
+            .expect("lingering light");
+        assert!(reflection.0 > held(dark(BODY)).expect("the resting body").0);
     }
 
     #[test]
@@ -753,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn rain_fills_the_whole_pane_and_the_held_figure_stays_inside_its_place() {
+    fn the_held_figure_changes_glyphs_inside_its_place() {
         let stage = Stage::new(120, 50, ASPECT, None);
         let plate = stage.plate(&POSES, Shot::Hold(Pose::Wave), DARK);
         let (left, top, columns, rows) = stage.figure_cells().expect("fits");
@@ -775,45 +655,6 @@ mod tests {
             glyphs
         };
         assert_ne!(frame(0), frame(60));
-
-        let (mut lowest, mut widest, mut inside, mut outside) = (0, 0, 0u64, 0u64);
-        for tick in 0..120 {
-            plate.rain(tick, 255, Rain::default(), |column, row, ink| {
-                assert!(column < stage.columns && row < stage.rows);
-                assert!(ink.glyph.is_ascii_graphic());
-                lowest = lowest.max(row);
-                widest = widest.max(column);
-                if (left..left + columns).contains(&column) && (top..top + rows).contains(&row) {
-                    inside += u64::from(ink.strength);
-                } else {
-                    outside += u64::from(ink.strength);
-                }
-            });
-        }
-        assert_eq!((widest, lowest), (stage.columns - 1, stage.rows - 1));
-        let (figure_cells, sky_cells) = (
-            (columns * rows) as u64,
-            (stage.columns * stage.rows - columns * rows) as u64,
-        );
-        assert!(
-            inside / figure_cells > 3 * outside / sky_cells,
-            "the figure reads against the rain: {inside} vs {outside}"
-        );
-    }
-
-    #[test]
-    fn rain_visits_cells_column_by_column_once_each() {
-        let plate = Stage::new(60, 30, ASPECT, None).plate(&POSES, Shot::Hold(Pose::Cheer), DARK);
-        for tick in [0, 17, 400] {
-            let mut cells = Vec::new();
-            plate.rain(tick, 255, Rain::default(), |column, row, _| {
-                cells.push((column, row))
-            });
-            assert!(
-                cells.windows(2).all(|pair| pair[0] < pair[1]),
-                "tick {tick}"
-            );
-        }
     }
 
     #[test]
@@ -839,52 +680,39 @@ mod tests {
     }
 
     #[test]
-    fn a_tracer_shines_white_and_fades_along_its_trail() {
-        assert_eq!(spark_at(0), (255, 255));
-        for age in 1..=SPARK_TRAIL {
-            assert!(spark_at(age).0 < spark_at(age - 1).0);
-            assert!(spark_at(age).1 <= spark_at(age - 1).1);
-        }
-        assert_eq!(sparkle(None, (0, 0), 255), None);
-        assert_eq!(sparkle(None, spark_at(0), 255), Some((255, 255)));
-        assert_eq!(
-            sparkle(None, spark_at(0), 0),
-            None,
-            "it fades in with the rain"
-        );
-        assert_eq!(sparkle(Some((90, 10)), (0, 0), 255), Some((90, 10)));
-        assert_eq!(sparkle(Some((90, 10)), (60, 200), 255), Some((90, 200)));
-        assert!(u32::from(spark_at(SPARK_TRAIL).0) >= FAINTEST);
+    fn a_tracer_flashes_white_and_its_fading_trail_remains_visible() {
+        let trace = |intensity, gain| {
+            lit(
+                dark(SKY),
+                Fall {
+                    tracer: intensity,
+                    ..DRY
+                },
+                gain,
+            )
+        };
+        assert_eq!(trace(255, 255), Some((255, 255)));
+        assert_eq!(trace(120, 255), Some((120, 120)));
+        assert_eq!(trace(255, 0), None);
+        assert_eq!(trace(0, 255), None);
     }
 
     #[test]
-    fn a_few_drops_trace_the_figure_sideways_over_time() {
-        let stage = Stage::new(150, 70, ASPECT, None);
-        let plate = stage.plate(&POSES, Shot::Hold(Pose::Scribe), DARK);
-        let (mut busiest, mut sideways) = (0, 0);
-        for tick in 0..600 {
-            let sparks = plate.sparks(tick, Rain::default());
-            let heads = sparks
-                .iter()
-                .filter(|(_, spark)| *spark == spark_at(0))
-                .count();
-            busiest = busiest.max(heads);
-            let lit: Vec<(usize, usize)> = sparks
-                .iter()
-                .map(|&(ix, _)| (ix / stage.rows, ix % stage.rows))
-                .collect();
-            sideways += lit
-                .iter()
-                .filter(|&&(column, row)| {
-                    lit.contains(&(column + 1, row))
-                        && lit.contains(&(column + 2, row))
-                        && plate.shade(column, row).covered > 0
-                })
-                .count()
-                .min(1);
+    fn edges_stay_registered_to_the_figure_through_landing() {
+        for progress in [0., 0.5, 1.] {
+            let stage = Stage::landing(100, 48, ASPECT, 10, progress);
+            let plate = stage.plate(&POSES, Shot::Hold(Pose::Scribe), DARK);
+            let expected = Edges::detect(stage.columns, stage.rows, |x, y| plate.shade(x, y).edge);
+            let mut found = false;
+            for y in -1..=stage.rows as isize {
+                for x in -1..=stage.columns as isize {
+                    let edge = plate.edge(x, y);
+                    assert_eq!(edge, expected.at(x, y), "at ({x}, {y})");
+                    found |= edge;
+                }
+            }
+            assert!(found, "the current silhouette has a contour");
         }
-        assert!((1..=3).contains(&busiest), "{busiest} tracers at once");
-        assert!(sideways > 30, "tracers run along the figure: {sideways}");
     }
 
     #[test]
@@ -902,22 +730,21 @@ mod tests {
     #[test]
     fn brightness_settings_dim_the_sky_and_the_dry_figure() {
         let tuned = |knob, value| Rain::default().with(knob, value);
-        let sky = |rain| super::lit(dark(SKY), TRAIL, 255, rain).map_or(0, |(s, _)| s);
+        let sky = |rain| {
+            Lighting::new(255, rain, false)
+                .wet(dark(SKY), TRAIL)
+                .map_or(0, |(s, _)| s)
+        };
         assert_eq!(sky(tuned(RainKnob::SkyBrightness, 0.)), 0);
         assert!(sky(tuned(RainKnob::SkyBrightness, 100.)) > sky(Rain::default()));
 
-        let dry = |rain| super::lit(dark(BODY), DRY, 255, rain).map_or(0, |(s, _)| s);
+        let dry = |rain| {
+            Lighting::new(255, rain, false)
+                .dry(dark(BODY))
+                .map_or(0, |(s, _)| s)
+        };
         let (still, _) = held(dark(BODY)).expect("the still figure");
         assert_eq!(dry(tuned(RainKnob::MascotBrightness, 100.)), still);
         assert!(dry(tuned(RainKnob::MascotBrightness, 10.)) < dry(Rain::default()));
-    }
-
-    #[test]
-    fn a_longer_tracer_trail_fades_more_slowly() {
-        for age in 1..6 {
-            assert!(super::spark_at(age, 30).0 > super::spark_at(age, 6).0);
-        }
-        assert_eq!(super::spark_at(0, 1), (255, 255));
-        assert_eq!(super::spark_at(1, 1), (40, 0));
     }
 }

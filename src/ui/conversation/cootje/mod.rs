@@ -15,7 +15,7 @@ use gpui_kit::{component::ActiveTheme, *};
 use poses::{CYCLE_TICKS, Poses, STEPS, Shot};
 use scene::{Ink, Plate, Polarity, Stage};
 use std::{
-    cell::Cell,
+    cell::RefCell,
     rc::Rc,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
@@ -85,7 +85,7 @@ struct Look {
     pale: Hsla,
     polarity: Polarity,
     upper_share: Option<f32>,
-    weather: Option<Entity<Cell<Option<LastRain>>>>,
+    weather: Entity<RefCell<Weather>>,
 }
 
 #[derive(Clone, Copy)]
@@ -210,12 +210,40 @@ fn tint(palette: &[Hsla; WHITE_STEPS + 1], ink: Ink) -> Hsla {
 
 #[derive(Clone, Copy)]
 struct LastRain {
-    grid_size: (usize, usize),
     shot: Shot,
     tick: u64,
     tuning: Rain,
     gain: u8,
-    draining: bool,
+}
+
+#[derive(Default)]
+struct Weather {
+    cells: rain::Automaton,
+    stepped_at: Option<u64>,
+    last_rain: Option<LastRain>,
+}
+
+impl Weather {
+    fn advance(
+        &mut self,
+        size: (usize, usize),
+        tick: u64,
+        spawn: bool,
+        tuning: Rain,
+        plate: &Plate,
+    ) {
+        self.cells.resize(size.0, size.1);
+        let steps = self
+            .stepped_at
+            .replace(tick)
+            .map_or(1, |previous| tick.saturating_sub(previous).min(4));
+        for _ in 0..steps {
+            if !spawn && self.cells.is_empty() {
+                break;
+            }
+            self.cells.step(spawn, tuning, |x, y| plate.edge(x, y));
+        }
+    }
 }
 
 fn paint(
@@ -284,35 +312,27 @@ fn paint(
             Moment::Raining {
                 tick, gain, tuning, ..
             } => {
-                plate.rain(tick, gain, tuning, &mut put);
-                if let Some(weather) = &look.weather {
-                    weather.read(cx).set(Some(LastRain {
-                        grid_size: (columns, rows),
-                        shot,
-                        tick,
-                        tuning,
-                        gain,
-                        draining: true,
-                    }));
-                }
+                let mut weather = look.weather.read(cx).borrow_mut();
+                weather.advance((columns, rows), tick, true, tuning, &plate);
+                weather.last_rain = Some(LastRain {
+                    shot,
+                    tick,
+                    tuning,
+                    gain,
+                });
+                plate.paint_weather(&weather.cells, tick, gain, tuning, false, put);
             }
             Moment::Landing {
                 tick,
-                last: Some(mut rain),
+                last: Some(rain),
                 ..
-            } if rain.draining => {
-                if !plate.runoff(
-                    rain.grid_size,
-                    rain.tick,
-                    tick,
-                    rain.tuning,
-                    rain.gain,
-                    &mut put,
-                ) {
-                    rain.draining = false;
-                    if let Some(weather) = &look.weather {
-                        weather.read(cx).set(Some(rain));
-                    }
+            } => {
+                let mut weather = look.weather.read(cx).borrow_mut();
+                if weather.cells.is_empty() {
+                    plate.figure(tick, put);
+                } else {
+                    weather.advance((columns, rows), tick, false, rain.tuning, &plate);
+                    plate.paint_weather(&weather.cells, tick, rain.gain, rain.tuning, true, put);
                 }
             }
             Moment::Landing { tick, .. } => plate.figure(tick, &mut put),
@@ -329,29 +349,10 @@ fn backdrop(look: Look, poses: Arc<Poses>, moment: Moment) -> impl IntoElement {
 }
 
 #[derive(IntoElement)]
-pub(super) struct ThreadBackdrop(pub(super) Option<Rain>);
-
-impl RenderOnce for ThreadBackdrop {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let weather = window.use_keyed_state("conversation-rain", cx, |_, _| Cell::new(None));
-        if cx.reduce_motion() || !window.is_window_active() {
-            weather.read(cx).set(None);
-        }
-        Cootje {
-            entrance: Pose::Scribe,
-            upper_share: None,
-            rain: self.0,
-            weather: Some(weather),
-        }
-    }
-}
-
-#[derive(IntoElement)]
 pub(in crate::ui) struct Cootje {
     entrance: Pose,
     upper_share: Option<f32>,
     rain: Option<Rain>,
-    weather: Option<Entity<Cell<Option<LastRain>>>>,
 }
 
 impl Cootje {
@@ -360,7 +361,14 @@ impl Cootje {
             entrance,
             upper_share: None,
             rain: Some(rain),
-            weather: None,
+        }
+    }
+
+    pub(super) fn thread(rain: Option<Rain>) -> Self {
+        Self {
+            entrance: Pose::Scribe,
+            upper_share: None,
+            rain,
         }
     }
 
@@ -372,6 +380,12 @@ impl Cootje {
 
 impl RenderOnce for Cootje {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let weather =
+            window.use_keyed_state(
+                "mascot-weather",
+                cx,
+                |_, _| RefCell::new(Weather::default()),
+            );
         let polarity = if cx.theme().is_dark() {
             Polarity::BrightOnDark
         } else {
@@ -386,7 +400,7 @@ impl RenderOnce for Cootje {
             pale: cx.theme().foreground,
             polarity,
             upper_share: self.upper_share,
-            weather: self.weather,
+            weather,
         };
         let entrance = self.entrance;
         let stage = div().debug_selector(|| "cootje".into()).size_full();
@@ -394,6 +408,7 @@ impl RenderOnce for Cootje {
             return stage.into_any_element();
         };
         if cx.reduce_motion() || !window.is_window_active() {
+            look.weather.read(cx).borrow_mut().stepped_at = None;
             return stage
                 .child(backdrop(
                     look,
@@ -414,7 +429,7 @@ impl RenderOnce for Cootje {
                 .into_any_element();
         }
         let Some(tuning) = self.rain else {
-            let last = look.weather.as_ref().and_then(|state| state.read(cx).get());
+            let last = look.weather.read(cx).borrow().last_rain;
             let tick = rain_tick();
             let progress = last.map_or(1., |rain| {
                 ((tick - rain.tick) as f32 / (0.42 * FPS)).min(1.)
@@ -487,6 +502,30 @@ mod tests {
         assert_eq!(tick_at(0.), 0);
         assert_eq!(tick_at(0.5), CYCLE_TICKS / 2);
         assert_eq!(tick_at(1.), CYCLE_TICKS - 1);
+    }
+
+    #[test]
+    fn extra_paints_do_not_accelerate_falling_cells() {
+        use super::{Polarity, Pose, Poses, Rain, Shot, Stage, Weather};
+        let plate = Stage::new(72, 32, 0.55, None).plate(
+            &Poses::bundled().unwrap(),
+            Shot::Hold(Pose::Scribe),
+            Polarity::BrightOnDark,
+        );
+        let mut weather = Weather::default();
+        let size = (72, 32);
+        for tick in 0..64 {
+            weather.advance(size, tick, true, Rain::default(), &plate);
+        }
+        let snapshot = |weather: &Weather| weather.cells.wet().collect::<Vec<_>>();
+        let before = snapshot(&weather);
+        assert!(before.iter().any(|(_, _, fall)| fall.head));
+        weather.advance(size, 63, false, Rain::default(), &plate);
+        assert_eq!(snapshot(&weather), before);
+        for tick in 64..128 {
+            weather.advance(size, tick, false, Rain::default(), &plate);
+        }
+        assert_ne!(snapshot(&weather), before);
     }
 }
 

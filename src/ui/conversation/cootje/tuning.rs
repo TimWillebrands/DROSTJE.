@@ -80,7 +80,7 @@ impl RainKnob {
     pub(in crate::ui) fn description(self) -> &'static str {
         match self {
             Self::TracerChance => {
-                "Share of COOTJE's columns whose drop runs along an outline instead of falling straight. 0 turns tracing off."
+                "Chance that a new drop will follow COOTJE's outline when it reaches it. 0 turns tracing off."
             }
             Self::TracerTrail => "How many cells the glowing trail behind a tracing drop covers.",
             Self::Speed => "How fast drops fall, relative to the default.",
@@ -217,20 +217,16 @@ impl Rain {
         self.get(knob).round().max(0.) as u64
     }
 
-    pub(super) fn tracers(self, width: usize) -> usize {
-        let chance = self.get(RainKnob::TracerChance);
-        if chance <= 0. {
-            return 0;
-        }
-        ((width as f64 * chance / 100.).floor() as usize).max(1)
+    pub(super) fn tracer_chance_per_mille(self) -> u64 {
+        (self.get(RainKnob::TracerChance) * 10.).round() as u64
     }
 
     pub(super) fn trail(self) -> usize {
         self.whole(RainKnob::TracerTrail).max(1) as usize
     }
 
-    pub(super) fn speed(self, base: u64) -> u64 {
-        base * self.whole(RainKnob::Speed) / 100
+    pub(super) fn speed_percent(self) -> u64 {
+        self.whole(RainKnob::Speed)
     }
 
     pub(super) fn length(self, base: u64) -> u64 {
@@ -259,13 +255,11 @@ mod tests {
     fn defaults_keep_the_rain_as_it_was_tuned() {
         let rain = Rain::default();
         assert_eq!(rain.trail(), 12);
-        assert_eq!(rain.speed(256), 256);
+        assert_eq!(rain.speed_percent(), 100);
         assert_eq!(rain.length(6), 6);
         assert_eq!(rain.linger(), 4);
         assert_eq!((rain.open_sky(), rain.ghost()), (99, 160));
-        for (width, tracers) in [(20, 1), (72, 2), (120, 3), (150, 4)] {
-            assert_eq!(rain.tracers(width), tracers, "{width} columns");
-        }
+        assert_eq!(rain.tracer_chance_per_mille(), 28);
         for knob in RainKnob::ALL {
             assert!(knob.range().contains(&knob.default_value()), "{knob:?}");
             assert_eq!(
@@ -297,11 +291,15 @@ mod tests {
     }
 
     #[test]
-    fn zero_chance_turns_tracing_off_and_more_chance_means_more_tracers() {
-        let chance = |value| Rain::default().with(RainKnob::TracerChance, value);
-        assert_eq!(chance(0.).tracers(200), 0);
-        assert_eq!(chance(0.1).tracers(20), 1, "any chance shows one tracer");
-        assert!(chance(10.).tracers(200) > Rain::default().tracers(200));
+    fn fractional_percentages_control_the_chance_per_drop() {
+        let chance = |value| {
+            Rain::default()
+                .with(RainKnob::TracerChance, value)
+                .tracer_chance_per_mille()
+        };
+        assert_eq!(chance(0.), 0);
+        assert_eq!(chance(0.1), 1);
+        assert_eq!(chance(12.5), 125);
     }
 
     #[test]

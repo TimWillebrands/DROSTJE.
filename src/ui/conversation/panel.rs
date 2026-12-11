@@ -1,5 +1,5 @@
 use super::{
-    cootje::{RAIN_SETTING, Rain, ThreadBackdrop},
+    cootje::{Cootje, RAIN_SETTING, Rain},
     disclosure::{disclosure, is_expanded},
     images::{ThumbnailLayout, image_thumbnail},
     queue::{queued_messages, queued_messages_height},
@@ -148,7 +148,7 @@ fn render_content(
                     .absolute()
                     .inset_0()
                     .overflow_hidden()
-                    .child(ThreadBackdrop(rain)),
+                    .child(Cootje::thread(rain)),
             );
     }
     let active = state.active_threads.contains(&id);

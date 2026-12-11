@@ -114,9 +114,9 @@ mod tests {
 
     #[test]
     fn each_field_says_its_default() {
-        assert_eq!(
-            rain_field_description(RainKnob::TracerChance),
-            "Share of COOTJE's columns whose drop runs along an outline instead of falling straight. 0 turns tracing off. Default 2.8."
-        );
+        for knob in RainKnob::ALL {
+            let default = knob.shown(knob.default_value());
+            assert!(rain_field_description(knob).ends_with(&format!("Default {default}.")));
+        }
     }
 }

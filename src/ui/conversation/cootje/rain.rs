@@ -1,29 +1,17 @@
-use super::tuning::Rain;
+use super::{tracers::Heading, tuning::Rain};
+use std::mem;
 
 const RANKED: &[u8] = b".-':;!|+/\\=<>*[]?T7{}YJI1CFV32XZ6945PUSEKH#O&D%0R8QNMBW$";
 const GLYPH_SPREAD: u64 = 14;
-const STREAMS: usize = 2;
-const UNIT: u64 = 256;
-const SLOWEST: u64 = 100;
-const SPEED_SPREAD: u64 = 220;
-const SHORTEST: u64 = 6;
-const LENGTH_SPREAD: u64 = 20;
 const GLYPH_TICKS: u64 = 9;
+const COLUMNS_PER_DROP: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Fall {
     pub(super) head: bool,
     pub(super) open: u8,
     pub(super) lingering: u8,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Stream {
-    head: u64,
-    length: u64,
-    linger: u64,
-    limit: u64,
-    cycle: u64,
+    pub(super) tracer: u8,
 }
 
 fn mix(value: u64) -> u64 {
@@ -49,196 +37,412 @@ pub(super) fn glyph(column: usize, row: usize, tick: u64, weight: u8) -> u8 {
     RANKED[(lightest + scatter(column, row, turn + 1) % GLYPH_SPREAD) as usize]
 }
 
-pub(super) fn streams(column: usize, rows: usize, tick: u64, rain: Rain) -> [Stream; STREAMS] {
-    streams_since(column, rows, tick, 0, rain)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Head {
+    heading: Heading,
+    length: u16,
 }
 
-fn streams_since(
-    column: usize,
-    rows: usize,
-    stopped: u64,
-    elapsed: u64,
-    rain: Rain,
-) -> [Stream; STREAMS] {
-    std::array::from_fn(|stream| {
-        let roll = |salt: u64| noise(column as u64, stream as u64, salt);
-        let length = rain.length(SHORTEST + roll(1) % LENGTH_SPREAD);
-        let cycle = rows as u64 + length + roll(2) % (rows as u64 + 1);
-        let speed = rain.speed(SLOWEST + roll(3) % SPEED_SPREAD);
-        let travel = stopped * speed;
-        let head = (travel / UNIT + roll(4) % cycle) % cycle;
-        let onward = elapsed.saturating_mul(speed).saturating_add(travel % UNIT) / UNIT;
-        Stream {
-            head: head + onward,
-            length,
-            limit: rows as u64 + onward,
-            linger: (length * rain.linger()).min(cycle - 1),
-            cycle,
+#[derive(Clone, Copy, Debug, Default)]
+struct Glow {
+    left: u16,
+    span: u16,
+}
+
+impl Glow {
+    fn full(span: u16) -> Self {
+        Self { left: span, span }
+    }
+
+    fn light(self) -> u8 {
+        if self.left == 0 {
+            0
+        } else {
+            (255 * u32::from(self.left)).div_ceil(u32::from(self.span)) as u8
         }
-    })
+    }
 }
 
-pub(super) fn runoff(
-    column: usize,
-    cutoff_rows: usize,
+#[derive(Clone, Copy, Debug, Default)]
+struct Trail {
+    open: Glow,
+    lingering: Glow,
+    tracer: Glow,
+}
+
+impl Trail {
+    fn dim(&mut self) {
+        for glow in [&mut self.open, &mut self.lingering, &mut self.tracer] {
+            glow.left = glow.left.saturating_sub(1);
+        }
+    }
+
+    fn is_lit(self) -> bool {
+        self.lingering.left != 0 || self.tracer.left != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Cell {
+    head: Option<Head>,
+    trail: Trail,
+}
+
+impl Cell {
+    fn fall(self) -> Fall {
+        match self.head {
+            Some(head) => Fall {
+                head: true,
+                open: 255,
+                lingering: 255,
+                tracer: if head.heading == Heading::Straight {
+                    self.trail.tracer.light()
+                } else {
+                    255
+                },
+            },
+            None => Fall {
+                head: false,
+                open: self.trail.open.light(),
+                lingering: self.trail.lingering.light(),
+                tracer: self.trail.tracer.light(),
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+struct Grid {
+    cells: Vec<Cell>,
+    wet: Vec<usize>,
+}
+
+impl Grid {
+    fn activate(&mut self, ix: usize) -> &mut Cell {
+        let cell = &mut self.cells[ix];
+        if cell.head.is_none() && !cell.trail.is_lit() {
+            self.wet.push(ix);
+        }
+        cell
+    }
+
+    fn arrive(&mut self, ix: usize, head: Head) {
+        let cell = self.activate(ix);
+        cell.head = cell.head.max(Some(head));
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Automaton {
+    columns: usize,
     rows: usize,
-    stopped: u64,
-    tick: u64,
-    rain: Rain,
-) -> (std::ops::Range<usize>, [Stream; STREAMS]) {
-    let streams = streams_since(column, cutoff_rows, stopped, tick - stopped, rain);
-    let (mut first, mut end) = (rows as u64, 0);
-    for stream in streams {
-        let tail = stream.linger.saturating_sub(1);
-        let limit = stream.limit.min(rows as u64);
-        for head in [stream.head, stream.head + stream.cycle] {
-            let start = head.saturating_sub(tail);
-            if start < limit {
-                first = first.min(start);
-                end = end.max((head + 1).min(limit));
+    current: Grid,
+    next: Grid,
+    generation: u64,
+    fraction: u64,
+}
+
+impl Automaton {
+    pub(super) fn resize(&mut self, columns: usize, rows: usize) {
+        if (self.columns, self.rows) == (columns, rows) {
+            return;
+        }
+        let size = columns * rows;
+        self.next.cells.resize(size, Cell::default());
+        for ix in self.current.wet.drain(..) {
+            let cell = mem::take(&mut self.current.cells[ix]);
+            let (x, y) = (ix % self.columns, ix / self.columns);
+            if x < columns && y < rows {
+                let ix = y * columns + x;
+                self.next.cells[ix] = cell;
+                self.next.wet.push(ix);
             }
         }
+        self.current.cells.resize(size, Cell::default());
+        mem::swap(&mut self.current, &mut self.next);
+        self.columns = columns;
+        self.rows = rows;
     }
-    (first.min(end) as usize..end as usize, streams)
-}
 
-fn fade(depth: u64, length: u64) -> u8 {
-    (255 * length.saturating_sub(depth) / length) as u8
-}
+    pub(super) fn is_empty(&self) -> bool {
+        self.current.wet.is_empty()
+    }
 
-impl Stream {
-    fn fall(self, row: usize) -> Fall {
-        let row = row as u64;
-        if row >= self.limit {
-            return Fall::default();
-        }
-        let depth = if self.head >= row {
-            self.head - row
+    pub(super) fn wet(&self) -> impl Iterator<Item = (usize, usize, Fall)> + '_ {
+        self.current.wet.iter().map(|&ix| {
+            (
+                ix % self.columns,
+                ix / self.columns,
+                self.current.cells[ix].fall(),
+            )
+        })
+    }
+
+    pub(super) fn at(&self, x: usize, y: usize) -> Fall {
+        if x < self.columns && y < self.rows {
+            self.current.cells[y * self.columns + x].fall()
         } else {
-            self.head + self.cycle - row
-        };
-        if depth >= self.linger {
-            return Fall::default();
-        }
-        Fall {
-            head: depth == 0,
-            open: fade(depth, self.length),
-            lingering: fade(depth, self.linger),
+            Fall::default()
         }
     }
-}
 
-pub(super) fn fall(streams: &[Stream; STREAMS], row: usize) -> Fall {
-    let [first, second] = streams.map(|stream| stream.fall(row));
-    Fall {
-        head: first.head || second.head,
-        open: first.open.max(second.open),
-        lingering: first.lingering.max(second.lingering),
+    pub(super) fn step(&mut self, spawn: bool, tuning: Rain, edge: impl Fn(isize, isize) -> bool) {
+        if self.columns == 0 || self.rows == 0 || (!spawn && self.is_empty()) {
+            return;
+        }
+        self.fraction += tuning.speed_percent();
+        while self.fraction >= 100 {
+            self.fraction -= 100;
+            self.advance(spawn, tuning, &edge);
+        }
+    }
+
+    fn advance(&mut self, spawn: bool, tuning: Rain, edge: &impl Fn(isize, isize) -> bool) {
+        let (columns, rows) = (self.columns, self.rows);
+        let inside = |x: isize, y: isize| (x as usize) < columns && (y as usize) < rows;
+        let marked = |x, y| inside(x, y) && edge(x, y);
+        let linger = tuning.linger() as u16;
+        let tracer_span = 1 + tuning.trail() as u16;
+        for ix in self.current.wet.drain(..) {
+            let Cell { head, mut trail } = mem::take(&mut self.current.cells[ix]);
+            if let Some(head) = head {
+                trail.open = Glow::full(head.length);
+                trail.lingering = Glow::full(head.length * linger);
+                if head.heading != Heading::Straight {
+                    trail.tracer = Glow::full(tracer_span);
+                }
+                let (x, y, heading) = head.heading.neighbor(ix % columns, ix / columns, marked);
+                if inside(x, y) {
+                    self.next
+                        .arrive(y as usize * columns + x as usize, Head { heading, ..head });
+                }
+            }
+            trail.dim();
+            if trail.is_lit() {
+                self.next.activate(ix).trail = trail;
+            }
+        }
+        if spawn {
+            let chance = tuning.tracer_chance_per_mille();
+            for first in (0..columns).step_by(COLUMNS_PER_DROP) {
+                let roll = noise(first as u64, self.generation, 1);
+                let column = first + roll as usize % COLUMNS_PER_DROP;
+                if column < columns {
+                    let heading = if (roll >> 32) % 1000 >= chance {
+                        Heading::Straight
+                    } else if marked(column as isize, 0) {
+                        Heading::Following {
+                            across: 0,
+                            may_turn: true,
+                        }
+                    } else {
+                        Heading::Seeking
+                    };
+                    let length = tuning.length(6 + (roll >> 8) % 20) as u16;
+                    self.next.arrive(column, Head { heading, length });
+                }
+            }
+        }
+        self.generation = self.generation.wrapping_add(1);
+        mem::swap(&mut self.current, &mut self.next);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GLYPH_SPREAD, RANKED, Rain, fall, glyph, streams};
+    use super::{Automaton, Fall, GLYPH_SPREAD, Head, Heading, RANKED, Rain, glyph};
     use crate::ui::conversation::cootje::tuning::RainKnob;
 
-    const ROWS: usize = 80;
-    const COLUMNS: usize = 160;
-    const TICKS: u64 = 600;
+    fn grid(columns: usize, rows: usize) -> Automaton {
+        let mut grid = Automaton::default();
+        grid.resize(columns, rows);
+        grid
+    }
+
+    fn drop_at(grid: &mut Automaton, x: usize, y: usize, heading: Heading, length: u16) {
+        grid.current
+            .arrive(y * grid.columns + x, Head { heading, length });
+    }
+
+    fn clear_sky(_: isize, _: isize) -> bool {
+        false
+    }
 
     #[test]
-    fn every_column_rains_part_of_the_time_and_code_lingers_longer_than_it_falls() {
-        let (mut open, mut lingering) = (0, 0);
-        for column in 0..COLUMNS {
-            let mut lit = 0;
-            for tick in 0..TICKS {
-                let streams = streams(column, ROWS, tick, Rain::default());
-                for row in 0..ROWS {
-                    let fall = fall(&streams, row);
-                    assert!(fall.lingering >= fall.open, "column {column}");
-                    lit += usize::from(fall.open > 0);
-                    lingering += usize::from(fall.lingering > 0);
-                }
+    fn new_heads_only_enter_at_the_top_and_propagate_one_neighbor_per_generation() {
+        let rain = Rain::default();
+        let mut grid = grid(256, 200);
+        grid.step(true, rain, clear_sky);
+        let starts: Vec<_> = grid
+            .wet()
+            .map(|(x, y, fall)| {
+                assert_eq!(y, 0);
+                assert!(fall.head);
+                x
+            })
+            .collect();
+        assert!(!starts.is_empty());
+        for row in 1..5 {
+            grid.step(false, rain, clear_sky);
+            for &x in &starts {
+                assert!(grid.at(x, row).head);
+                assert!(!grid.at(x, row - 1).head);
+                assert_eq!(grid.at(x, row + 1), Fall::default());
             }
-            assert!(lit > 0, "column {column} never rains");
-            assert!(lit < ROWS * TICKS as usize / 2, "column {column} is a wall");
-            open += lit;
+            assert_eq!(grid.wet().count(), starts.len() * (row + 1));
         }
-        let cells = COLUMNS * ROWS * TICKS as usize;
-        let (open, lingering) = (open * 100 / cells, lingering * 100 / cells);
-        assert!((8..=35).contains(&open), "{open}% of open sky is lit");
-        assert!(
-            (45..=97).contains(&lingering),
-            "{lingering}% of the figure is lit"
+    }
+
+    #[test]
+    fn a_lone_tracer_in_a_large_dry_pane_probes_only_its_neighborhood() {
+        let mut grid = grid(256, 200);
+        drop_at(&mut grid, 120, 45, Heading::Seeking, 3);
+        grid.step(false, Rain::default(), |x, y| {
+            assert!(x.abs_diff(120) <= 1 && y.abs_diff(45) <= 1);
+            false
+        });
+        let wet: Vec<_> = grid.wet().map(|(x, y, _)| (x, y)).collect();
+        assert_eq!(wet.len(), 2);
+        assert!(wet.contains(&(120, 45)) && wet.contains(&(120, 46)));
+    }
+
+    #[test]
+    fn open_trails_fade_then_the_longer_reflection_goes_dark_without_respawning() {
+        let rain = Rain::default().with(RainKnob::Linger, 2.);
+        let mut grid = grid(1, 2);
+        drop_at(&mut grid, 0, 0, Heading::Straight, 4);
+        let mut previous = grid.at(0, 0);
+        for age in 1..=8 {
+            grid.step(false, rain, clear_sky);
+            let now = grid.at(0, 0);
+            assert!(!now.head);
+            assert_eq!(now.open > 0, age < 4);
+            assert_eq!(now.lingering > 0, age < 8);
+            assert!(now.open < previous.open || now.open == 0);
+            assert!(now.lingering < previous.lingering);
+            previous = now;
+        }
+        for _ in 0..10 {
+            grid.step(false, rain, clear_sky);
+            assert!(grid.is_empty());
+        }
+    }
+
+    #[test]
+    fn colliding_heads_merge_without_changing_course_with_iteration_order() {
+        let edge = |x, y| y == 2 && (1..=4).contains(&x);
+        let inputs = [
+            (2, 1, Heading::Straight),
+            (
+                1,
+                2,
+                Heading::Following {
+                    across: 1,
+                    may_turn: false,
+                },
+            ),
+        ];
+        let simulate = |reverse: bool| {
+            let mut grid = grid(5, 5);
+            for i in 0..2 {
+                let (x, y, heading) = inputs[if reverse { 1 - i } else { i }];
+                drop_at(&mut grid, x, y, heading, 4);
+            }
+            for x in 2..=4 {
+                grid.step(false, Rain::default(), edge);
+                assert!(grid.at(x, 2).head);
+                assert_eq!(grid.at(x, 2).tracer, 255);
+                assert_eq!(grid.wet().filter(|(_, _, f)| f.head).count(), 1);
+            }
+            let mut cells: Vec<_> = grid.wet().collect();
+            cells.sort_unstable_by_key(|&(x, y, _)| (x, y));
+            cells
+        };
+        assert_eq!(simulate(false), simulate(true));
+    }
+
+    #[test]
+    fn a_tracer_follows_a_ledge_and_slope_then_falls_off_without_retracing_the_ledge() {
+        let edge = |x, y| (y == 1 && (0..=2).contains(&x)) || (x, y) == (3, 2);
+        let rain = Rain::default().with(RainKnob::TracerTrail, 2.);
+        let mut grid = grid(5, 5);
+        drop_at(&mut grid, 0, 0, Heading::Seeking, 3);
+        for (x, y) in [(0, 1), (1, 1), (2, 1), (3, 2), (3, 3), (3, 4)] {
+            grid.step(false, rain, edge);
+            assert!(grid.at(x, y).head);
+        }
+        assert_eq!(grid.at(3, 4).tracer, 255);
+        assert!(grid.at(3, 3).tracer > grid.at(3, 2).tracer);
+        assert!(grid.at(3, 2).tracer > 0);
+        assert_eq!(grid.at(2, 1).tracer, 0);
+        grid.step(false, rain, edge);
+        assert!(grid.wet().all(|(_, _, f)| !f.head));
+    }
+
+    #[test]
+    fn resizing_keeps_the_intersection_without_wrapping_or_recovering_clipped_drops() {
+        let mut grid = grid(6, 8);
+        for (x, y) in [(1, 1), (5, 0), (0, 6)] {
+            drop_at(&mut grid, x, y, Heading::Straight, 3);
+        }
+        grid.step(false, Rain::default(), clear_sky);
+        let kept: Vec<_> = grid.wet().filter(|&(x, y, _)| x < 3 && y < 4).collect();
+        grid.resize(3, 4);
+        grid.resize(11, 12);
+        assert_eq!(grid.wet().count(), kept.len());
+        for (x, y, fall) in kept {
+            assert_eq!(grid.at(x, y), fall);
+        }
+        grid.step(false, Rain::default(), clear_sky);
+        assert!(grid.at(1, 3).head);
+        grid.resize(0, 4);
+        grid.resize(4, 4);
+        assert!(grid.is_empty());
+        assert_eq!(grid.at(1, 3), Fall::default());
+    }
+
+    #[test]
+    fn speed_scales_complete_local_generations_including_fractional_ticks() {
+        let travelled = |speed| {
+            let mut grid = grid(1, 32);
+            drop_at(&mut grid, 0, 0, Heading::Straight, 3);
+            for _ in 0..10 {
+                grid.step(
+                    false,
+                    Rain::default().with(RainKnob::Speed, speed),
+                    clear_sky,
+                );
+            }
+            grid.wet().find(|(_, _, fall)| fall.head).unwrap().1
+        };
+        assert_eq!(
+            (travelled(10.), travelled(100.), travelled(250.)),
+            (1, 10, 25)
         );
     }
 
     #[test]
-    fn a_stream_falls_head_first_and_fades_upwards() {
-        for column in 0..COLUMNS {
-            for tick in (0..TICKS).step_by(7) {
-                let streams = streams(column, ROWS, tick, Rain::default());
-                let falls: Vec<_> = (0..ROWS).map(|row| fall(&streams, row)).collect();
-                for (row, wet) in falls.iter().enumerate() {
-                    if wet.head {
-                        assert_eq!((wet.open, wet.lingering), (255, 255));
-                    } else if let Some(below) = falls.get(row + 1)
-                        && wet.open > 0
-                    {
-                        assert!(
-                            below.open > wet.open || below.head,
-                            "column {column} tick {tick} row {row}"
-                        );
-                    }
-                }
+    fn seeded_drops_use_the_tracing_chance_and_drop_length() {
+        let rain = Rain::default().with(RainKnob::TracerChance, 0.);
+        let mut ordinary = grid(256, 4);
+        let mut longer = grid(256, 4);
+        let often = rain
+            .with(RainKnob::TracerChance, 25.)
+            .with(RainKnob::DropLength, 200.);
+        let mut traced = false;
+        let mut brighter = false;
+        for _ in 0..30 {
+            ordinary.step(true, rain, clear_sky);
+            longer.step(true, often, clear_sky);
+            for (x, y, fall) in ordinary.wet() {
+                let other = longer.at(x, y);
+                assert_eq!(other.head, fall.head);
+                assert_eq!(fall.tracer, 0);
+                traced |= other.tracer == 255;
+                brighter |= other.open > fall.open;
             }
         }
-    }
-
-    #[test]
-    fn heads_move_down_and_wrap_to_the_top() {
-        let head =
-            |tick| (0..ROWS).find(|&row| fall(&streams(3, ROWS, tick, Rain::default()), row).head);
-        let step = |tick| (head(tick), head(tick + 1));
-        let moved = (0..TICKS)
-            .filter(|&tick| matches!(step(tick), (Some(now), Some(next)) if next > now))
-            .count();
-        let rose = (0..TICKS)
-            .filter(|&tick| matches!(step(tick), (Some(now), Some(next)) if next + 1 == now))
-            .count();
-        assert!(moved > 0);
-        assert_eq!(rose, 0);
-    }
-
-    #[test]
-    fn runoff_tracks_each_live_head_and_tail_until_its_first_wrap() {
-        let rain = Rain::default().with(RainKnob::Speed, 175.);
-        let stopped = 17;
-        let mut saw_motion = false;
-        for column in 0..8 {
-            let mut previous = streams(column, ROWS, stopped, rain);
-            let mut wrapped = [false; super::STREAMS];
-            for elapsed in 1..300 {
-                let live = streams(column, ROWS, stopped + elapsed, rain);
-                let runoff = super::streams_since(column, ROWS, stopped, elapsed, rain);
-                for i in 0..super::STREAMS {
-                    wrapped[i] |= live[i].head < previous[i].head;
-                    saw_motion |= !wrapped[i] && live[i].head > previous[i].head;
-                    for row in 0..ROWS {
-                        let actual = runoff[i].fall(row);
-                        let expected = live[i].fall(row);
-                        if wrapped[i] {
-                            assert!(!actual.head && actual.open == 0);
-                        } else {
-                            assert_eq!((actual.head, actual.open), (expected.head, expected.open));
-                        }
-                    }
-                }
-                previous = live;
-            }
-            assert!(wrapped.into_iter().all(|wrapped| wrapped));
-        }
-        assert!(saw_motion);
+        assert!(traced && brighter);
     }
 
     #[test]
@@ -250,7 +454,7 @@ mod tests {
                 .expect("a rain glyph")
         };
         let mut changes = 0;
-        for tick in 0..TICKS {
+        for tick in 0..600 {
             let (faint, bright) = (glyph(5, 9, tick, 0), glyph(5, 9, tick, 255));
             assert!(faint.is_ascii_graphic() && bright.is_ascii_graphic());
             assert!(rank(faint) < GLYPH_SPREAD as usize);
@@ -258,50 +462,6 @@ mod tests {
             assert_eq!(bright, glyph(5, 9, tick, 255));
             changes += usize::from(bright != glyph(5, 9, tick + 1, 255));
         }
-        assert!(changes > 0 && changes < TICKS as usize / 4, "{changes}");
-    }
-
-    fn lit_cells(rain: Rain) -> (usize, usize) {
-        let (mut open, mut lingering) = (0, 0);
-        for column in 0..COLUMNS {
-            for tick in (0..TICKS).step_by(5) {
-                let streams = streams(column, ROWS, tick, rain);
-                for row in 0..ROWS {
-                    let fall = fall(&streams, row);
-                    open += usize::from(fall.open > 0);
-                    lingering += usize::from(fall.lingering > 0);
-                }
-            }
-        }
-        (open, lingering)
-    }
-
-    #[test]
-    fn longer_drops_and_lingering_light_more_of_the_pane() {
-        let (open, lingering) = lit_cells(Rain::default());
-        let long = Rain::default().with(RainKnob::DropLength, 300.);
-        assert!(lit_cells(long).0 > open * 2, "longer drops cover more sky");
-        let brief = Rain::default().with(RainKnob::Linger, 1.);
-        let (brief_open, brief_lingering) = lit_cells(brief);
-        assert_eq!(brief_open, open, "lingering leaves falling drops alone");
-        assert!(brief_lingering < lingering);
-    }
-
-    #[test]
-    fn faster_rain_moves_its_heads_further_per_tick() {
-        let travelled = |rain: Rain| -> u64 {
-            (0..COLUMNS)
-                .map(|column| {
-                    let head = |tick| streams(column, ROWS, tick, rain)[0].head;
-                    let (start, end) = (head(0), head(10));
-                    let cycle = streams(column, ROWS, 0, rain)[0].cycle;
-                    (end + cycle - start) % cycle
-                })
-                .sum()
-        };
-        let slow = travelled(Rain::default().with(RainKnob::Speed, 50.));
-        let usual = travelled(Rain::default());
-        let fast = travelled(Rain::default().with(RainKnob::Speed, 200.));
-        assert!(slow < usual && usual < fast, "{slow} < {usual} < {fast}");
+        assert!(changes > 0 && changes < 150, "{changes}");
     }
 }

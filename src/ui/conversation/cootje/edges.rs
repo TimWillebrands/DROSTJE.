@@ -7,11 +7,17 @@ pub(super) struct Edges {
     cells: Vec<bool>,
 }
 
-fn sobel(signal: &[u8], columns: usize, rows: usize, column: usize, row: usize) -> (i32, i32) {
+fn sobel(
+    signal: &impl Fn(usize, usize) -> u8,
+    columns: usize,
+    rows: usize,
+    column: usize,
+    row: usize,
+) -> (i32, i32) {
     let at = |dx: isize, dy: isize| {
         let x = (column as isize + dx).clamp(0, columns as isize - 1) as usize;
         let y = (row as isize + dy).clamp(0, rows as isize - 1) as usize;
-        i32::from(signal[y * columns + x])
+        i32::from(signal(x, y))
     };
     let across = at(1, -1) + 2 * at(1, 0) + at(1, 1) - at(-1, -1) - 2 * at(-1, 0) - at(-1, 1);
     let down = at(-1, 1) + 2 * at(0, 1) + at(1, 1) - at(-1, -1) - 2 * at(0, -1) - at(1, -1);
@@ -32,11 +38,10 @@ fn along_gradient(across: i32, down: i32) -> (isize, isize) {
 }
 
 impl Edges {
-    pub(super) fn detect(signal: &[u8], columns: usize, rows: usize) -> Self {
-        assert_eq!(signal.len(), columns * rows, "one signal per cell");
+    pub(super) fn detect(columns: usize, rows: usize, signal: impl Fn(usize, usize) -> u8) -> Self {
         let gradients: Vec<(i32, i32)> = (0..rows)
             .flat_map(|row| (0..columns).map(move |column| (column, row)))
-            .map(|(column, row)| sobel(signal, columns, rows, column, row))
+            .map(|(column, row)| sobel(&signal, columns, rows, column, row))
             .collect();
         let magnitude = |column: isize, row: isize| {
             if column < 0 || row < 0 || column >= columns as isize || row >= rows as isize {
@@ -64,16 +69,6 @@ impl Edges {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn from_marks(cells: &[bool], columns: usize, rows: usize) -> Self {
-        assert_eq!(cells.len(), columns * rows, "one mark per cell");
-        Self {
-            columns,
-            rows,
-            cells: cells.to_vec(),
-        }
-    }
-
     pub(super) fn at(&self, column: isize, row: isize) -> bool {
         column >= 0
             && row >= 0
@@ -91,11 +86,7 @@ mod tests {
     const ROWS: usize = 30;
 
     fn grid(paint: impl Fn(usize, usize) -> u8) -> Edges {
-        let signal: Vec<u8> = (0..ROWS)
-            .flat_map(|row| (0..COLUMNS).map(move |column| (column, row)))
-            .map(|(column, row)| paint(column, row))
-            .collect();
-        Edges::detect(&signal, COLUMNS, ROWS)
+        Edges::detect(COLUMNS, ROWS, paint)
     }
 
     fn count(edges: &Edges, cells: impl Iterator<Item = (usize, usize)>) -> usize {
