@@ -116,6 +116,35 @@ pub(super) fn lit(shade: Shade, fall: Fall, gain: u8, tuning: Rain) -> Option<(u
     ))
 }
 
+pub(super) fn runoff(
+    columns: usize,
+    rows: usize,
+    stopped: u64,
+    tick: u64,
+    tuning: Rain,
+    gain: u8,
+    mut put: impl FnMut(usize, usize, Ink),
+) -> bool {
+    let mut visible = false;
+    for column in 0..columns {
+        for (row, fall) in rain::runoff(column, rows, stopped, tick, tuning) {
+            if let Some((strength, white)) = lit(Shade::default(), fall, gain, tuning) {
+                put(
+                    column,
+                    row,
+                    Ink {
+                        glyph: rain::glyph(column, row, tick, strength),
+                        white,
+                        strength,
+                    },
+                );
+                visible = true;
+            }
+        }
+    }
+    visible
+}
+
 impl Stage {
     pub(super) fn new(
         columns: usize,
@@ -209,12 +238,12 @@ impl Plate {
         sparks
     }
 
-    pub(super) fn hold(&self, mut put: impl FnMut(usize, usize, Ink)) {
+    pub(super) fn figure(&self, tick: u64, mut put: impl FnMut(usize, usize, Ink)) {
         let columns = self.stage.columns;
         for (ix, &shade) in self.shades.iter().enumerate() {
             let (column, row) = (ix % columns, ix / columns);
             if let Some((strength, white)) = held(shade) {
-                let glyph = rain::glyph(column, row, 0, strength);
+                let glyph = rain::glyph(column, row, tick, strength);
                 put(
                     column,
                     row,
@@ -373,6 +402,32 @@ mod tests {
     }
 
     #[test]
+    fn runoff_starts_as_live_open_sky_and_finishes_after_the_last_tail() {
+        let (columns, rows) = (32, 16);
+        let stage = Stage::new(columns, rows, ASPECT, None);
+        let plate = stage.plate(&POSES, Shot::Hold(Pose::Wave), DARK);
+        let tuning = Rain::default()
+            .with(RainKnob::Speed, 10.)
+            .with(RainKnob::DropLength, 400.);
+        let stopped = 97;
+        let mut live = Vec::new();
+        plate.rain(stopped, 255, tuning, |x, y, ink| live.push((x, y, ink)));
+        assert!(!live.is_empty());
+        let mut onset = Vec::new();
+        let visible = super::runoff(columns, rows, stopped, stopped, tuning, 255, |x, y, ink| {
+            onset.push((x, y, ink));
+        });
+        assert!(visible);
+        assert_eq!(onset, live);
+        for tick in [stopped + 4_000, u64::MAX] {
+            let visible = super::runoff(columns, rows, stopped, tick, tuning, 255, |_, _, _| {
+                panic!("finished runoff must stay dry")
+            });
+            assert!(!visible);
+        }
+    }
+
+    #[test]
     fn the_figure_is_made_of_the_same_rain_lingering_on_it() {
         let (ghost, _) = lit(dark(BODY), DRY, 255).expect("the figure never goes dark");
         let (lingering, _) = lit(dark(BODY), LINGERING, 255).expect("lingering code");
@@ -466,12 +521,23 @@ mod tests {
         let plate = stage.plate(&POSES, Shot::Hold(Pose::Wave), DARK);
         let (left, top, columns, rows) = stage.figure_cells().expect("fits");
         let mut held_cells = 0;
-        plate.hold(|column, row, ink| {
+        plate.figure(0, |column, row, ink| {
             assert!((left..left + columns).contains(&column) && (top..top + rows).contains(&row));
             assert!(ink.strength > 0 && ink.glyph.is_ascii_graphic());
             held_cells += 1;
         });
         assert!(held_cells > columns * rows / 3);
+        let frame = |tick| {
+            let mut glyphs = Vec::new();
+            plate.figure(tick, |column, row, ink| {
+                assert!(
+                    (left..left + columns).contains(&column) && (top..top + rows).contains(&row)
+                );
+                glyphs.push(ink.glyph);
+            });
+            glyphs
+        };
+        assert_ne!(frame(0), frame(60));
 
         let (mut lowest, mut widest, mut inside, mut outside) = (0, 0, 0u64, 0u64);
         for tick in 0..120 {
@@ -520,7 +586,7 @@ mod tests {
         let mut lowest = 0;
         stage
             .plate(&POSES, Shot::Hold(Pose::Cheer), DARK)
-            .hold(|_, row, _| lowest = lowest.max(row));
+            .figure(0, |_, row, _| lowest = lowest.max(row));
         assert!(lowest < top + rows - 1, "the cut never shows: {lowest}");
     }
 

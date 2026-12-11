@@ -49,18 +49,46 @@ pub(super) fn glyph(column: usize, row: usize, tick: u64, weight: u8) -> u8 {
 }
 
 pub(super) fn streams(column: usize, rows: usize, tick: u64, rain: Rain) -> [Stream; STREAMS] {
+    streams_since(column, rows, tick, 0, rain)
+}
+
+fn streams_since(
+    column: usize,
+    rows: usize,
+    stopped: u64,
+    elapsed: u64,
+    rain: Rain,
+) -> [Stream; STREAMS] {
     std::array::from_fn(|stream| {
         let roll = |salt: u64| noise(column as u64, stream as u64, salt);
         let length = rain.length(SHORTEST + roll(1) % LENGTH_SPREAD);
         let cycle = rows as u64 + length + roll(2) % (rows as u64 + 1);
         let speed = rain.speed(SLOWEST + roll(3) % SPEED_SPREAD);
+        let travel = stopped * speed;
+        let head = (travel / UNIT + roll(4) % cycle) % cycle;
+        let onward = elapsed.saturating_mul(speed).saturating_add(travel % UNIT) / UNIT;
         Stream {
-            head: (tick * speed / UNIT + roll(4) % cycle) % cycle,
+            head: head + onward,
             length,
             linger: (length * rain.linger()).min(cycle - 1),
             cycle,
         }
     })
+}
+
+pub(super) fn runoff(
+    column: usize,
+    rows: usize,
+    stopped: u64,
+    tick: u64,
+    rain: Rain,
+) -> impl Iterator<Item = (usize, Fall)> {
+    let streams = streams_since(column, rows, stopped, tick - stopped, rain);
+    let first = streams.map(|stream| stream.head.saturating_sub(stream.length - 1));
+    let last = streams.map(|stream| stream.head + 1);
+    let start = first[0].min(first[1]).min(rows as u64) as usize;
+    let end = last[0].max(last[1]).min(rows as u64) as usize;
+    (start..end).map(move |row| (row, fall(&streams, row)))
 }
 
 fn fade(depth: u64, length: u64) -> u8 {
@@ -166,6 +194,37 @@ mod tests {
             .count();
         assert!(moved > 0);
         assert_eq!(rose, 0);
+    }
+
+    #[test]
+    fn runoff_tracks_each_live_head_and_tail_until_its_first_wrap() {
+        let rain = Rain::default().with(RainKnob::Speed, 175.);
+        let stopped = 17;
+        let mut saw_motion = false;
+        for column in 0..8 {
+            let mut previous = streams(column, ROWS, stopped, rain);
+            let mut wrapped = [false; super::STREAMS];
+            for elapsed in 1..300 {
+                let live = streams(column, ROWS, stopped + elapsed, rain);
+                let runoff = super::streams_since(column, ROWS, stopped, elapsed, rain);
+                for i in 0..super::STREAMS {
+                    wrapped[i] |= live[i].head < previous[i].head;
+                    saw_motion |= !wrapped[i] && live[i].head > previous[i].head;
+                    for row in 0..ROWS {
+                        let actual = runoff[i].fall(row);
+                        let expected = live[i].fall(row);
+                        if wrapped[i] {
+                            assert!(!actual.head && actual.open == 0);
+                        } else {
+                            assert_eq!((actual.head, actual.open), (expected.head, expected.open));
+                        }
+                    }
+                }
+                previous = live;
+            }
+            assert!(wrapped.into_iter().all(|wrapped| wrapped));
+        }
+        assert!(saw_motion);
     }
 
     #[test]

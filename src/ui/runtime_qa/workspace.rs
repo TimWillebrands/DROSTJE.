@@ -63,6 +63,11 @@ async fn empty_workspace_actions_stay_compact(cx: &mut TestAppContext) {
             );
         }
     }
+    cx.update(|cx| cx.set_reduce_motion(false));
+    cx.update_window(fixture.window.into(), |_, window, _| {
+        window.activate_window()
+    })
+    .unwrap();
     cx.simulate_keystrokes(fixture.window.into(), "secondary-n");
     until(
         cx,
@@ -85,6 +90,77 @@ async fn empty_workspace_actions_stay_compact(cx: &mut TestAppContext) {
     assert!(
         visual.debug_bounds("cootje").is_some(),
         "the mascot greets an untouched Conversation"
+    );
+    let id = cx.read(|cx| fixture.state.read(cx).selected_thread.unwrap());
+    until(
+        cx,
+        "conversation draft ready",
+        Duration::from_secs(15),
+        |cx| {
+            fixture
+                .workspace
+                .read(cx)
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).active_key() == Some(&DraftKey::Thread(id)))
+        },
+    )
+    .await;
+    update_workspace(
+        cx,
+        fixture.window,
+        &fixture.workspace,
+        |workspace, window, cx| workspace.focus_composer(window, cx),
+    );
+    cx.simulate_keystrokes(fixture.window.into(), "d r a f t secondary-escape");
+    until(cx, "edited draft", Duration::from_secs(5), |cx| {
+        fixture.state.read(cx).conversation_thread().unwrap().draft == "draft"
+    })
+    .await;
+    settle_frames(cx, &fixture);
+    cx.update_window(fixture.window.into(), |_, window, cx| {
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let backdrop = visual
+        .debug_bounds("cootje")
+        .expect("an unsent draft keeps the large mascot");
+    let composer = visual.debug_bounds("composer-content").unwrap();
+    assert!(backdrop.bottom() <= composer.top());
+    assert_eq!(
+        Some(backdrop),
+        visual.debug_bounds("conversation-transcript-area")
+    );
+    assert!(visual.debug_bounds("cootje-runoff").is_none());
+    fixture.state.update(cx, |state, cx| {
+        let mut thread = state.conversation_thread().unwrap().clone();
+        thread.execution_started = true;
+        state.save_thread(thread);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update_window(fixture.window.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let mascot = visual
+        .debug_bounds("cootje")
+        .expect("the mascot stays after submission");
+    let composer = visual
+        .debug_bounds("composer-content")
+        .expect("the composer renders");
+    assert!(composer.contains(&mascot.center()));
+    assert!(mascot.size.height <= px(50.) && mascot.center().y > composer.center().y);
+    assert!(mascot.center().x < composer.center().x);
+    let runoff = visual
+        .debug_bounds("cootje-runoff")
+        .expect("the transcript keeps its falling rain");
+    assert_eq!(
+        Some(runoff),
+        visual.debug_bounds("conversation-transcript-area")
     );
     cx.simulate_keystrokes(fixture.window.into(), commands::CLOSE_THREAD_KEY);
     until(

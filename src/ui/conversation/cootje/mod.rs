@@ -15,6 +15,7 @@ use gpui_kit::{component::ActiveTheme, *};
 use poses::{CYCLE_TICKS, Poses, STEPS, Shot};
 use scene::{Ink, Plate, Polarity, Stage};
 use std::{
+    cell::RefCell,
     rc::Rc,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
@@ -84,13 +85,21 @@ struct Look {
     pale: Hsla,
     polarity: Polarity,
     upper_share: Option<f32>,
-    rain: Rain,
+    falling: Option<Entity<FallingRain>>,
 }
 
 #[derive(Clone, Copy)]
 enum Moment {
-    Held(Shot),
-    Raining { shot: Shot, tick: u64, gain: u8 },
+    Figure {
+        shot: Shot,
+        tick: u64,
+    },
+    Raining {
+        shot: Shot,
+        tick: u64,
+        gain: u8,
+        tuning: Rain,
+    },
 }
 
 struct Metrics {
@@ -194,6 +203,24 @@ fn tint(palette: &[Hsla; WHITE_STEPS + 1], ink: Ink) -> Hsla {
         .opacity(f32::from(ink.strength) / 255.)
 }
 
+struct GlyphGrid {
+    metrics: Rc<Metrics>,
+    columns: usize,
+    rows: usize,
+    left: Pixels,
+    size: Pixels,
+    palette: [Hsla; WHITE_STEPS + 1],
+}
+
+struct RainFrame {
+    grid: GlyphGrid,
+    tick: u64,
+    tuning: Rain,
+    gain: u8,
+}
+
+type FallingRain = RefCell<Option<RainFrame>>;
+
 fn paint(
     bounds: Bounds<Pixels>,
     look: &Look,
@@ -214,7 +241,7 @@ fn paint(
         look.upper_share,
     );
     let shot = match moment {
-        Moment::Held(shot) | Moment::Raining { shot, .. } => shot,
+        Moment::Figure { shot, .. } | Moment::Raining { shot, .. } => shot,
     };
     let plate = plate(
         PlateKey {
@@ -225,31 +252,64 @@ fn paint(
         poses,
         cx,
     );
-    let palette = palette(look);
-    let left = (bounds.size.width - metrics.cell.width * columns as f32) / 2.;
-    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        let mut put = |column: usize, row: usize, ink: Ink| {
-            let Some(Some((face, glyph))) = metrics.glyphs.get(usize::from(ink.glyph - b' '))
-            else {
-                return;
-            };
-            let _ = window.paint_glyph(
-                bounds.origin
-                    + point(
-                        left + metrics.cell.width * column as f32,
-                        metrics.cell.height * row as f32 + metrics.baseline,
-                    ),
-                *face,
-                *glyph,
-                look.size,
-                tint(&palette, ink),
-            );
-        };
-        match moment {
-            Moment::Held(_) => plate.hold(&mut put),
-            Moment::Raining { tick, gain, .. } => plate.rain(tick, gain, look.rain, &mut put),
-        }
+    let grid = GlyphGrid {
+        left: (bounds.size.width - metrics.cell.width * columns as f32) / 2.,
+        metrics,
+        columns,
+        rows,
+        size: look.size,
+        palette: palette(look),
+    };
+    grid.paint(bounds, window, |put| match moment {
+        Moment::Figure { tick, .. } => plate.figure(tick, put),
+        Moment::Raining {
+            tick, gain, tuning, ..
+        } => plate.rain(tick, gain, tuning, put),
     });
+    if let (
+        Some(falling),
+        Moment::Raining {
+            tick, tuning, gain, ..
+        },
+    ) = (&look.falling, moment)
+    {
+        falling.read(cx).replace(Some(RainFrame {
+            grid,
+            tick,
+            tuning,
+            gain,
+        }));
+    }
+}
+
+impl GlyphGrid {
+    fn paint<R>(
+        &self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        draw: impl FnOnce(&mut dyn FnMut(usize, usize, Ink)) -> R,
+    ) -> R {
+        let metrics = &self.metrics;
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            draw(&mut |column, row, ink| {
+                let Some(Some((face, glyph))) = metrics.glyphs.get(usize::from(ink.glyph - b' '))
+                else {
+                    return;
+                };
+                let _ = window.paint_glyph(
+                    bounds.origin
+                        + point(
+                            self.left + metrics.cell.width * column as f32,
+                            metrics.cell.height * row as f32 + metrics.baseline,
+                        ),
+                    *face,
+                    *glyph,
+                    self.size,
+                    tint(&self.palette, ink),
+                );
+            })
+        })
+    }
 }
 
 fn backdrop(look: Look, poses: Arc<Poses>, moment: Moment) -> impl IntoElement {
@@ -261,10 +321,74 @@ fn backdrop(look: Look, poses: Arc<Poses>, moment: Moment) -> impl IntoElement {
 }
 
 #[derive(IntoElement)]
+pub(super) struct ThreadBackdrop(pub(super) Option<Rain>);
+
+impl RenderOnce for ThreadBackdrop {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let falling = window.use_keyed_state("conversation-falling-rain", cx, |_, _| {
+            FallingRain::default()
+        });
+        if let Some(tuning) = self.0 {
+            let mut mascot = Cootje::new(Pose::Scribe, tuning);
+            if window.is_window_active() && !cx.reduce_motion() {
+                mascot.falling = Some(falling);
+            } else {
+                falling.read(cx).take();
+            }
+            return mascot.into_any_element();
+        }
+        if cx.reduce_motion() || !window.is_window_active() {
+            falling.read(cx).take();
+        }
+        if falling.read(cx).borrow().is_none() {
+            return Empty.into_any_element();
+        }
+        div()
+            .size_full()
+            .debug_selector(|| "cootje-runoff".into())
+            .with_animation(
+                "cootje-runoff-clock",
+                Animation::new(ticks(CYCLE_TICKS))
+                    .repeat()
+                    .with_max_fps(FPS),
+                move |layer, _| {
+                    let falling = falling.clone();
+                    layer.child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, cx| {
+                                let mut frame = falling.read(cx).borrow_mut();
+                                let Some(rain) = frame.as_ref() else { return };
+                                let visible = rain.grid.paint(bounds, window, |put| {
+                                    scene::runoff(
+                                        rain.grid.columns,
+                                        rain.grid.rows,
+                                        rain.tick,
+                                        rain_tick(),
+                                        rain.tuning,
+                                        rain.gain,
+                                        put,
+                                    )
+                                });
+                                if !visible {
+                                    *frame = None;
+                                }
+                            },
+                        )
+                        .size_full(),
+                    )
+                },
+            )
+            .into_any_element()
+    }
+}
+
+#[derive(IntoElement)]
 pub(in crate::ui) struct Cootje {
     entrance: Pose,
     upper_share: Option<f32>,
-    rain: Rain,
+    rain: Option<Rain>,
+    falling: Option<Entity<FallingRain>>,
 }
 
 impl Cootje {
@@ -272,7 +396,17 @@ impl Cootje {
         Self {
             entrance,
             upper_share: None,
-            rain,
+            rain: Some(rain),
+            falling: None,
+        }
+    }
+
+    pub(super) fn perched() -> Self {
+        Self {
+            entrance: Pose::Scribe,
+            upper_share: None,
+            rain: None,
+            falling: None,
         }
     }
 
@@ -293,12 +427,17 @@ impl RenderOnce for Cootje {
         face.features = FontFeatures::disable_ligatures();
         let look = Look {
             face,
-            size: window.rem_size() * TEXT_REMS,
+            size: window.rem_size()
+                * if self.rain.is_some() {
+                    TEXT_REMS
+                } else {
+                    0.095
+                },
             body: theme::signature(cx),
             pale: cx.theme().foreground,
             polarity,
             upper_share: self.upper_share,
-            rain: self.rain,
+            falling: self.falling,
         };
         let entrance = self.entrance;
         let stage = div().debug_selector(|| "cootje".into()).size_full();
@@ -307,9 +446,36 @@ impl RenderOnce for Cootje {
         };
         if cx.reduce_motion() || !window.is_window_active() {
             return stage
-                .child(backdrop(look, poses, Moment::Held(Shot::Hold(entrance))))
+                .child(backdrop(
+                    look,
+                    poses,
+                    Moment::Figure {
+                        shot: Shot::Hold(entrance),
+                        tick: 0,
+                    },
+                ))
                 .into_any_element();
         }
+        let Some(tuning) = self.rain else {
+            return stage
+                .with_animation(
+                    "cootje-perched",
+                    Animation::new(ticks(CYCLE_TICKS))
+                        .repeat()
+                        .with_max_fps(FPS),
+                    move |stage, _| {
+                        stage.child(backdrop(
+                            look.clone(),
+                            poses.clone(),
+                            Moment::Figure {
+                                shot: Shot::Hold(entrance),
+                                tick: rain_tick(),
+                            },
+                        ))
+                    },
+                )
+                .into_any_element();
+        };
         stage
             .with_animations(
                 "cootje-reel",
@@ -335,6 +501,7 @@ impl RenderOnce for Cootje {
                             shot,
                             tick: rain_tick(),
                             gain,
+                            tuning,
                         },
                     ))
                 },

@@ -1,4 +1,5 @@
 use super::{
+    cootje::{Cootje, RAIN_SETTING, Rain, ThreadBackdrop},
     disclosure::{disclosure, is_expanded},
     images::{ThumbnailLayout, image_thumbnail},
     queue::{queued_messages, queued_messages_height},
@@ -172,37 +173,42 @@ fn render_content(
         );
     }
     let mut statuses: Vec<String> = Vec::new();
-    if let Some(session) = state.conversations.get(&id) {
+    let session = state.conversations.get(&id);
+    let started = thread.execution_started
+        || thread.submission.is_some()
+        || session.is_some_and(|session| {
+            session
+                .messages
+                .iter()
+                .any(|message| matches!(message.role.as_str(), "user" | "assistant"))
+        });
+    if let Some(session) = session {
         if let Some(error) = &session.error {
             history = history.child(inset(
                 Alert::error("conversation-session-error", error.clone()).small(),
             ));
         }
         statuses = session.statuses.values().cloned().collect();
-        let untouched = state.is_untouched(thread);
-        history = history.child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h(rems(4.))
-                .min_w_0()
-                .when(untouched, |area| {
-                    area.child(div().absolute().size_full().overflow_hidden().child(
-                        super::cootje::Cootje::new(
-                            super::cootje::Pose::Scribe,
-                            super::cootje::Rain::from_setting(
-                                state.snapshot.settings.get(super::cootje::RAIN_SETTING),
-                            ),
-                        ),
+        history =
+            history.child(
+                div()
+                    .debug_selector(|| "conversation-transcript-area".into())
+                    .relative()
+                    .flex_1()
+                    .min_h(rems(4.))
+                    .min_w_0()
+                    .child(div().absolute().size_full().overflow_hidden().child(
+                        ThreadBackdrop((!started).then(|| {
+                            Rain::from_setting(state.snapshot.settings.get(RAIN_SETTING))
+                        })),
                     ))
-                })
-                .child(
-                    transcript
-                        .clone()
-                        .cached(StyleRefinement::default().absolute().size_full()),
-                ),
-        );
-        if untouched && state.switch_harness_reason_for(id).is_none() {
+                    .child(
+                        transcript
+                            .clone()
+                            .cached(StyleRefinement::default().absolute().size_full()),
+                    ),
+            );
+        if state.is_untouched(thread) && state.switch_harness_reason_for(id).is_none() {
             let switch = owner.clone();
             history = history.child(inset(
                 h_flex()
@@ -787,6 +793,16 @@ fn render_content(
         .gap_y_1()
         .px_2()
         .py_1()
+        .when(started, |row| {
+            row.relative().pl(rems(3.)).min_h(rems(2.5)).child(
+                div()
+                    .absolute()
+                    .left_1()
+                    .bottom(rems(-0.2))
+                    .size(rems(2.5))
+                    .child(Cootje::perched()),
+            )
+        })
         .child(leading)
         .child(trailing);
     let preferred_height =
