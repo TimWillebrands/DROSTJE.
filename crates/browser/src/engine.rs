@@ -79,6 +79,7 @@ const CONTENT_HEIGHT_SCRIPT: &str = r#"(() => {
 
 struct ContentSizing {
     enabled: bool,
+    dirty: bool,
     generation: u64,
     pending: bool,
     next_measurement: Instant,
@@ -88,6 +89,7 @@ impl ContentSizing {
     fn new(enabled: bool) -> Self {
         Self {
             enabled,
+            dirty: true,
             generation: 0,
             pending: false,
             next_measurement: Instant::now(),
@@ -95,6 +97,7 @@ impl ContentSizing {
     }
 
     fn invalidate(&mut self) {
+        self.dirty = true;
         self.generation = self.generation.wrapping_add(1);
         self.next_measurement = Instant::now();
     }
@@ -107,9 +110,10 @@ impl ContentSizing {
     }
 
     fn begin(&mut self, now: Instant) -> Option<u64> {
-        if !self.enabled || self.pending || now < self.next_measurement {
+        if !self.enabled || !self.dirty || self.pending || now < self.next_measurement {
             return None;
         }
+        self.dirty = false;
         self.pending = true;
         self.next_measurement = now + CONTENT_MEASUREMENT_INTERVAL;
         Some(self.generation)
@@ -314,6 +318,7 @@ impl WebViewDelegate for Delegate {
 
     fn notify_new_frame_ready(&self, _: WebView) {
         self.dirty.set(true);
+        self.content_sizing.borrow_mut().dirty = true;
     }
 
     fn notify_crashed(&self, _: WebView, reason: String, backtrace: Option<String>) {
@@ -756,19 +761,14 @@ impl Page {
         Ok(())
     }
 
-    fn measure_content_if_due(&self) {
+    fn measure_content_if_due(&self, now: Instant) {
         {
             let state = self.delegate.state.borrow();
             if state.loading || state.error.is_some() {
                 return;
             }
         }
-        let Some(generation) = self
-            .delegate
-            .content_sizing
-            .borrow_mut()
-            .begin(Instant::now())
-        else {
+        let Some(generation) = self.delegate.content_sizing.borrow_mut().begin(now) else {
             return;
         };
         let delegate = Rc::downgrade(&self.delegate);
@@ -1244,11 +1244,12 @@ pub(super) fn run(shared: &Arc<Shared>) -> Result<(), String> {
             }
         }
         servo.spin_event_loop();
+        let now = Instant::now();
         for page in pages.values_mut() {
             page.release_held_navigation();
             page.paint_if_dirty();
             page.settle_captures();
-            page.measure_content_if_due();
+            page.measure_content_if_due(now);
         }
         closing.retain_mut(|page| page.advance(&pages));
         if !shared.memory.lock().queue.is_empty() {
@@ -1363,8 +1364,15 @@ mod tests {
         let first = sizing.begin(now).unwrap();
         assert!(sizing.begin(now + CONTENT_MEASUREMENT_INTERVAL).is_none());
         assert!(sizing.finish(first));
+        assert!(sizing.begin(now + CONTENT_MEASUREMENT_INTERVAL).is_none());
+        sizing.dirty = true;
+        let second = sizing.begin(now + CONTENT_MEASUREMENT_INTERVAL).unwrap();
+        sizing.dirty = true;
+        let later = now + CONTENT_MEASUREMENT_INTERVAL * 2;
+        assert!(sizing.begin(later).is_none());
+        assert!(sizing.finish(second));
         assert!(sizing.begin(now).is_none());
-        let next = sizing.begin(now + CONTENT_MEASUREMENT_INTERVAL).unwrap();
+        let next = sizing.begin(later).unwrap();
         sizing.invalidate();
         assert!(sizing.begin(Instant::now()).is_none());
         assert!(!sizing.finish(next));

@@ -935,6 +935,48 @@ fn opening_more_than_sixteen_pages_preserves_live_documents() {
 
 #[test]
 #[ignore = "requires a working native Servo renderer and desktop graphics session"]
+fn settled_artifacts_stop_querying_layout_and_remeasure_on_change() {
+    let browser = Browser::start();
+    let path = browser.directory.join("sizing-probe.html");
+    std::fs::write(
+        &path,
+        r#"<!doctype html><style>*{margin:0}main{height:80px}</style>
+        <main data-drostje-artifact></main><script>
+        const root = document.querySelector('main');
+        let measurements = 0;
+        const rect = root.getBoundingClientRect.bind(root);
+        root.getBoundingClientRect = () => { measurements++; return rect() };
+        </script>"#,
+    )
+    .unwrap();
+    let id = BrowserId::new_v4();
+    browser.runtime.open_artifact(
+        id,
+        url::Url::from_file_path(path).unwrap().to_string(),
+        String::new(),
+    );
+    browser
+        .runtime
+        .command(id, BrowserCommand::SetContentSizing { enabled: true });
+    browser.until_height(id, 80.0);
+    let mut samples = Vec::new();
+    for (visible, height) in [(true, 1700), (false, 2100)] {
+        browser.runtime.set_visible(id, visible);
+        browser.evaluate(id, &format!("root.style.height = '{height}px'"));
+        browser.until_height(id, height as f32);
+        thread::sleep(Duration::from_millis(500));
+        let count = || browser.evaluate(id, "measurements").as_f64().unwrap() as u64;
+        let before = count();
+        thread::sleep(Duration::from_secs(1));
+        samples.push(count() - before);
+    }
+    eprintln!("Layout measurements in one settled second (visible, hidden): {samples:?}");
+    assert_eq!(samples, [0, 0]);
+    browser.runtime.close(id);
+}
+
+#[test]
+#[ignore = "requires a working native Servo renderer and desktop graphics session"]
 fn real_has_selector_lists_apply() {
     let browser = Browser::start();
     std::fs::write(
