@@ -8,7 +8,10 @@ use super::{
         LLAMA_MODEL_REFERENCE, chosen_llama_model, llama_model_choices, ollama_model_choices,
     },
 };
-use crate::ui::{conversation::RainKnob, theme};
+use crate::ui::{
+    conversation::{CORNER_COOTJE_SETTING, RainKnob, corner_cootje_enabled},
+    theme,
+};
 use crate::{app::AppState, harness, model::ModelKey, titles};
 use gpui_kit::{
     component::{
@@ -286,6 +289,18 @@ pub(super) fn settings_controls(
         cx,
     );
     let rain = saved_rain(state);
+    controls.select(
+        CORNER_COOTJE_SETTING,
+        "Conversation corner mascot",
+        vec![Choice::new("on", "On"), Choice::new("off", "Off")],
+        if corner_cootje_enabled(state) {
+            "on"
+        } else {
+            "off"
+        },
+        window,
+        cx,
+    );
     for knob in RainKnob::ALL {
         controls.number(knob, rain.get(knob), window, cx);
     }
@@ -507,6 +522,10 @@ impl SurfaceContent {
             json!(self.value(titles::PROVIDER_SETTING, cx)),
         );
         state.set_setting("theme_mode", json!(mode));
+        state.set_setting(
+            CORNER_COOTJE_SETTING,
+            json!(self.value(CORNER_COOTJE_SETTING, cx) != "off"),
+        );
         state.set_setting("theme_light", json!(light));
         state.set_setting("theme_dark", json!(dark));
         if rain != saved_rain(state) {
@@ -561,6 +580,9 @@ impl SurfaceContent {
                     None => Some("Reading local branches…".into()),
                     Some(Ok(_)) => None,
                 }
+            }
+            CORNER_COOTJE_SETTING => {
+                Some("Show COOTJE in the corner after a Conversation starts.".into())
             }
             key => RainKnob::of_field(key).map(rain_field_description),
         }

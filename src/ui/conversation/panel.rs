@@ -138,17 +138,15 @@ fn render_content(
                     .iter()
                     .any(|message| matches!(message.role.as_str(), "user" | "assistant"))
             });
-        let rain =
-            (!started).then(|| Rain::from_setting(state.snapshot.settings.get(RAIN_SETTING)));
+        let rain = Rain::from_setting(state.snapshot.settings.get(RAIN_SETTING));
         history = history
             .relative()
             .debug_selector(|| "conversation-history".into())
             .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .overflow_hidden()
-                    .child(Cootje::thread(rain)),
+                div().absolute().inset_0().overflow_hidden().children(
+                    (!started || super::corner_cootje_enabled(state))
+                        .then(|| Cootje::thread(rain, started)),
+                ),
             );
     }
     let active = state.active_threads.contains(&id);

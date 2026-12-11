@@ -12,10 +12,12 @@ pub(in crate::ui) enum RainKnob {
     Linger,
     SkyBrightness,
     MascotBrightness,
+    Size,
+    Opacity,
 }
 
 impl RainKnob {
-    pub(in crate::ui) const ALL: [Self; 7] = [
+    pub(in crate::ui) const ALL: [Self; 9] = [
         Self::TracerChance,
         Self::TracerTrail,
         Self::Speed,
@@ -23,6 +25,8 @@ impl RainKnob {
         Self::Linger,
         Self::SkyBrightness,
         Self::MascotBrightness,
+        Self::Size,
+        Self::Opacity,
     ];
 
     fn ix(self) -> usize {
@@ -34,6 +38,8 @@ impl RainKnob {
             Self::Linger => 4,
             Self::SkyBrightness => 5,
             Self::MascotBrightness => 6,
+            Self::Size => 7,
+            Self::Opacity => 8,
         }
     }
 
@@ -46,6 +52,8 @@ impl RainKnob {
             Self::Linger => "linger",
             Self::SkyBrightness => "sky_brightness",
             Self::MascotBrightness => "mascot_brightness",
+            Self::Size => "size",
+            Self::Opacity => "opacity",
         }
     }
 
@@ -58,6 +66,8 @@ impl RainKnob {
             Self::Linger => "rain_linger",
             Self::SkyBrightness => "rain_sky_brightness",
             Self::MascotBrightness => "rain_mascot_brightness",
+            Self::Size => "rain_size",
+            Self::Opacity => "rain_opacity",
         }
     }
 
@@ -74,6 +84,8 @@ impl RainKnob {
             Self::Linger => "Linger on COOTJE (× drop length)",
             Self::SkyBrightness => "Open-sky brightness (%)",
             Self::MascotBrightness => "COOTJE between drops (%)",
+            Self::Size => "COOTJE size (%)",
+            Self::Opacity => "COOTJE and rain opacity (%)",
         }
     }
 
@@ -88,6 +100,12 @@ impl RainKnob {
             Self::Linger => "How long code stays lit on COOTJE after a drop has passed.",
             Self::SkyBrightness => "How bright rain shows away from COOTJE.",
             Self::MascotBrightness => "How bright COOTJE stays where no code lingers.",
+            Self::Size => {
+                "Adjusts the glyph size and the size of COOTJE in the Conversation corner."
+            }
+            Self::Opacity => {
+                "Lower values soften the palette against the background. 0 hides COOTJE and the rain."
+            }
         }
     }
 
@@ -98,7 +116,8 @@ impl RainKnob {
             Self::Speed => 10. ..=400.,
             Self::DropLength => 25. ..=400.,
             Self::Linger => 1. ..=10.,
-            Self::SkyBrightness | Self::MascotBrightness => 0. ..=100.,
+            Self::SkyBrightness | Self::MascotBrightness | Self::Opacity => 0. ..=100.,
+            Self::Size => 60. ..=150.,
         }
     }
 
@@ -106,7 +125,12 @@ impl RainKnob {
         match self {
             Self::TracerChance => 0.1,
             Self::TracerTrail | Self::Linger => 1.,
-            Self::Speed | Self::DropLength | Self::SkyBrightness | Self::MascotBrightness => 5.,
+            Self::Speed
+            | Self::DropLength
+            | Self::SkyBrightness
+            | Self::MascotBrightness
+            | Self::Size
+            | Self::Opacity => 5.,
         }
     }
 
@@ -118,7 +142,9 @@ impl RainKnob {
             | Self::DropLength
             | Self::Linger
             | Self::SkyBrightness
-            | Self::MascotBrightness => true,
+            | Self::MascotBrightness
+            | Self::Size
+            | Self::Opacity => true,
         }
     }
 
@@ -126,7 +152,7 @@ impl RainKnob {
         match self {
             Self::TracerChance => 2.8,
             Self::TracerTrail => 12.,
-            Self::Speed | Self::DropLength => 100.,
+            Self::Speed | Self::DropLength | Self::Size | Self::Opacity => 100.,
             Self::Linger => 4.,
             Self::SkyBrightness => 39.,
             Self::MascotBrightness => 63.,

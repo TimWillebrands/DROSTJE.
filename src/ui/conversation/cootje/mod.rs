@@ -22,7 +22,8 @@ use std::{
 };
 
 const FPS: f32 = 12.;
-const TEXT_REMS: f32 = 0.75;
+const TEXT_REMS: f32 = 1.1;
+const PERCH_REMS: f32 = 8.5;
 const LINE_HEIGHT: f32 = 1.1;
 const CACHED_PLATES: usize = 4;
 const WHITE_STEPS: usize = 16;
@@ -81,6 +82,8 @@ fn rain_tick() -> u64 {
 struct Look {
     face: Font,
     size: Pixels,
+    perch_height: Pixels,
+    opacity: f32,
     body: Hsla,
     pale: Hsla,
     polarity: Polarity,
@@ -200,7 +203,9 @@ fn blend(body: Hsla, pale: Hsla, white: f32) -> Hsla {
 }
 
 fn palette(look: &Look) -> [Hsla; WHITE_STEPS + 1] {
-    std::array::from_fn(|step| blend(look.body, look.pale, step as f32 / WHITE_STEPS as f32))
+    std::array::from_fn(|step| {
+        blend(look.body, look.pale, step as f32 / WHITE_STEPS as f32).opacity(look.opacity)
+    })
 }
 
 fn tint(palette: &[Hsla; WHITE_STEPS + 1], ink: Ink) -> Hsla {
@@ -266,7 +271,7 @@ fn paint(
                 columns,
                 rows,
                 aspect,
-                (window.rem_size() * 8.5 / metrics.cell.height).round() as usize,
+                (look.perch_height / metrics.cell.height).round() as usize,
                 progress,
             ),
             last.map_or(Shot::Hold(Pose::Scribe), |rain| match rain.shot {
@@ -352,7 +357,8 @@ fn backdrop(look: Look, poses: Arc<Poses>, moment: Moment) -> impl IntoElement {
 pub(in crate::ui) struct Cootje {
     entrance: Pose,
     upper_share: Option<f32>,
-    rain: Option<Rain>,
+    tuning: Rain,
+    perched: bool,
 }
 
 impl Cootje {
@@ -360,15 +366,17 @@ impl Cootje {
         Self {
             entrance,
             upper_share: None,
-            rain: Some(rain),
+            tuning: rain,
+            perched: false,
         }
     }
 
-    pub(super) fn thread(rain: Option<Rain>) -> Self {
+    pub(super) fn thread(tuning: Rain, perched: bool) -> Self {
         Self {
             entrance: Pose::Scribe,
             upper_share: None,
-            rain,
+            tuning,
+            perched,
         }
     }
 
@@ -380,6 +388,12 @@ impl Cootje {
 
 impl RenderOnce for Cootje {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let stage = div().debug_selector(|| "cootje".into()).size_full();
+        let opacity = self.tuning.get(RainKnob::Opacity) as f32 / 100.;
+        if opacity == 0. {
+            return stage.into_any_element();
+        }
+        let scale = self.tuning.get(RainKnob::Size) as f32 / 100.;
         let weather =
             window.use_keyed_state(
                 "mascot-weather",
@@ -395,7 +409,9 @@ impl RenderOnce for Cootje {
         face.features = FontFeatures::disable_ligatures();
         let look = Look {
             face,
-            size: window.rem_size() * TEXT_REMS,
+            size: window.rem_size() * (TEXT_REMS * scale),
+            perch_height: window.rem_size() * (PERCH_REMS * scale),
+            opacity,
             body: theme::signature(cx),
             pale: cx.theme().foreground,
             polarity,
@@ -403,7 +419,6 @@ impl RenderOnce for Cootje {
             weather,
         };
         let entrance = self.entrance;
-        let stage = div().debug_selector(|| "cootje".into()).size_full();
         let Some(poses) = poses(cx) else {
             return stage.into_any_element();
         };
@@ -413,7 +428,7 @@ impl RenderOnce for Cootje {
                 .child(backdrop(
                     look,
                     poses,
-                    if self.rain.is_none() {
+                    if self.perched {
                         Moment::Landing {
                             tick: 0,
                             progress: 1.,
@@ -428,7 +443,7 @@ impl RenderOnce for Cootje {
                 ))
                 .into_any_element();
         }
-        let Some(tuning) = self.rain else {
+        if self.perched {
             let last = look.weather.read(cx).borrow().last_rain;
             let tick = rain_tick();
             let progress = last.map_or(1., |rain| {
@@ -453,7 +468,8 @@ impl RenderOnce for Cootje {
                     },
                 )
                 .into_any_element();
-        };
+        }
+        let tuning = self.tuning;
         stage
             .with_animations(
                 "cootje-reel",

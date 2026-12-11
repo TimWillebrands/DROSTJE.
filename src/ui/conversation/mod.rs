@@ -24,6 +24,16 @@ mod welcome;
 
 pub(super) use blocks::block;
 pub(in crate::ui) use cootje::{RAIN_SETTING, Rain, RainKnob};
+pub(in crate::ui) const CORNER_COOTJE_SETTING: &str = "conversation_corner_cootje";
+
+pub(in crate::ui) fn corner_cootje_enabled(state: &crate::app::AppState) -> bool {
+    state
+        .snapshot
+        .settings
+        .get(CORNER_COOTJE_SETTING)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true)
+}
 pub(in crate::ui) use images::{IMAGE_PREVIEW_CONTEXT, ImagePreview, ImageZoom};
 pub(super) use markdown::file_references;
 pub use markdown::{Markdown, markdown_text};

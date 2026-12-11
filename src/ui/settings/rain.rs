@@ -1,6 +1,6 @@
 use super::{SurfaceContent, fields::field_error};
 use crate::app::AppState;
-use crate::ui::conversation::{RAIN_SETTING, Rain, RainKnob};
+use crate::ui::conversation::{CORNER_COOTJE_SETTING, RAIN_SETTING, Rain, RainKnob};
 use gpui_kit::{
     component::{
         Disableable, Sizable,
@@ -39,10 +39,12 @@ impl SurfaceContent {
         readonly: bool,
         owner: &WeakEntity<SurfaceContent>,
     ) -> SettingGroup {
-        let fields = RainKnob::ALL.map(RainKnob::field);
+        let fields: Vec<_> = std::iter::once(CORNER_COOTJE_SETTING)
+            .chain(RainKnob::ALL.map(RainKnob::field))
+            .collect();
         let restore = owner.clone();
         self.group("Rain", &fields, readonly, state, owner)
-            .description("The code rain around COOTJE on the welcome screen and in new Conversations. Reduced motion holds COOTJE still without rain.")
+            .description("COOTJE on the welcome screen and in Conversations. Code rain appears before the first message; reduced motion holds COOTJE still without rain.")
             .item(
                 SettingItem::new(
                     "Defaults",
@@ -66,6 +68,11 @@ impl SurfaceContent {
     }
 
     fn fill_in_rain_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(select) = self.select(CORNER_COOTJE_SETTING) {
+            select.update(cx, |select, cx| {
+                select.set_selected_value(&"on".to_owned(), window, cx)
+            });
+        }
         for knob in RainKnob::ALL {
             if let Some(field) = self.fields.iter().find(|field| field.key == knob.field()) {
                 field.input.update(cx, |input, cx| {
