@@ -101,7 +101,7 @@ impl RainKnob {
             Self::SkyBrightness => "How bright rain shows away from COOTJE.",
             Self::MascotBrightness => "How bright COOTJE stays where no code lingers.",
             Self::Size => {
-                "Adjusts the glyph size and the size of COOTJE in the Conversation corner."
+                "Larger figures use more glyphs to show more detail, up to the space available."
             }
             Self::Opacity => {
                 "Lower values soften the palette against the background. 0 hides COOTJE and the rain."

@@ -158,15 +158,34 @@ impl Ink {
 }
 
 impl Stage {
+    #[cfg(test)]
     pub(super) fn new(
         columns: usize,
         rows: usize,
         cell_aspect: f32,
         upper_share: Option<f32>,
     ) -> Self {
-        Self::layout(columns, rows, cell_aspect, upper_share, FEWEST_ROWS)
+        Self::scaled(columns, rows, cell_aspect, upper_share, 1.)
     }
 
+    pub(super) fn scaled(
+        columns: usize,
+        rows: usize,
+        cell_aspect: f32,
+        upper_share: Option<f32>,
+        scale: f32,
+    ) -> Self {
+        Self::layout(
+            columns,
+            rows,
+            cell_aspect,
+            upper_share,
+            FEWEST_ROWS,
+            (FIGURE_SHARE * scale).min(1.),
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn landing(
         columns: usize,
         rows: usize,
@@ -174,19 +193,31 @@ impl Stage {
         perch_rows: usize,
         progress: f32,
     ) -> Self {
-        let stage = Self::new(columns, rows, cell_aspect, None);
+        Self::new(columns, rows, cell_aspect, None).land(cell_aspect, perch_rows, progress)
+    }
+
+    pub(super) fn land(self, cell_aspect: f32, perch_rows: usize, progress: f32) -> Self {
+        let Self { columns, rows, .. } = self;
         let progress = progress.clamp(0., 1.);
         if progress == 0. {
-            return stage;
+            return self;
         }
-        let start = stage.figure.unwrap_or(Figure {
+        let start = self.figure.unwrap_or(Figure {
             left: columns / 2,
             top: rows / 2,
             columns: 0,
             rows: 0,
         });
         let right = columns.saturating_sub(1);
-        let perch = Self::layout(right, rows.min(perch_rows), cell_aspect, None, 1).figure;
+        let perch = Self::layout(
+            right,
+            rows.min(perch_rows),
+            cell_aspect,
+            None,
+            1,
+            FIGURE_SHARE,
+        )
+        .figure;
         let (width, height) = perch.map_or((0, 0), |f| (f.columns, f.rows));
         let lerp = |from: usize, to: usize| {
             (from as f32 + (to as f32 - from as f32) * progress).round() as usize
@@ -202,7 +233,7 @@ impl Stage {
                 columns: width,
                 rows: height,
             }),
-            ..stage
+            ..self
         }
     }
 
@@ -212,10 +243,11 @@ impl Stage {
         cell_aspect: f32,
         upper_share: Option<f32>,
         minimum_rows: usize,
+        figure_share: f32,
     ) -> Self {
         let region = upper_share.map_or(rows, |share| (rows as f32 * share.clamp(0., 1.)) as usize);
-        let tallest = (region as f32 * FIGURE_SHARE) as usize;
-        let widest = (columns as f32 * FIGURE_SHARE * cell_aspect) as usize;
+        let tallest = (region as f32 * figure_share) as usize;
+        let widest = (columns as f32 * figure_share * cell_aspect) as usize;
         let figure_rows = tallest.min(widest);
         let figure_columns = (figure_rows as f32 / cell_aspect.max(0.1)).round() as usize;
         let fits = cell_aspect > 0.
@@ -545,6 +577,27 @@ mod tests {
         for polarity in [DARK, Polarity::InkOnPaper] {
             assert!(held(Shade::of(edge, polarity)).expect("a rim").0 > 100);
             assert_eq!(held(Shade::of(SKY, polarity)), None);
+        }
+    }
+
+    #[test]
+    fn larger_mascots_paint_more_glyphs_on_the_same_grid() {
+        for perched in [false, true] {
+            let count = |scale| {
+                let stage = Stage::scaled(120, 60, ASPECT, None, scale);
+                let stage = if perched {
+                    stage.land(ASPECT, (10. * scale) as usize, 1.)
+                } else {
+                    stage
+                };
+                let mut count = 0;
+                stage
+                    .plate(&POSES, Shot::Hold(Pose::Scribe), DARK)
+                    .figure(0, |_, _, _| count += 1);
+                count
+            };
+            assert!(count(1.) > 0);
+            assert!(count(1.5) > count(1.));
         }
     }
 

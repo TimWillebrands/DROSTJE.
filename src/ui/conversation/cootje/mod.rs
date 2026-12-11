@@ -22,7 +22,7 @@ use std::{
 };
 
 const FPS: f32 = 12.;
-const TEXT_REMS: f32 = 1.1;
+const TEXT_REMS: f32 = 0.75;
 const PERCH_REMS: f32 = 8.5;
 const LINE_HEIGHT: f32 = 1.1;
 const CACHED_PLATES: usize = 4;
@@ -82,6 +82,7 @@ fn rain_tick() -> u64 {
 struct Look {
     face: Font,
     size: Pixels,
+    figure_scale: f32,
     perch_height: Pixels,
     opacity: f32,
     body: Hsla,
@@ -265,11 +266,10 @@ fn paint(
     let columns = (bounds.size.width / metrics.cell.width) as usize;
     let rows = (bounds.size.height / metrics.cell.height).ceil() as usize;
     let aspect = metrics.cell.width / metrics.cell.height;
+    let stage = Stage::scaled(columns, rows, aspect, look.upper_share, look.figure_scale);
     let (stage, shot) = match moment {
         Moment::Landing { progress, last, .. } => (
-            Stage::landing(
-                columns,
-                rows,
+            stage.land(
                 aspect,
                 (look.perch_height / metrics.cell.height).round() as usize,
                 progress,
@@ -279,9 +279,7 @@ fn paint(
                 shot => shot,
             }),
         ),
-        Moment::Figure { shot, .. } | Moment::Raining { shot, .. } => {
-            (Stage::new(columns, rows, aspect, look.upper_share), shot)
-        }
+        Moment::Figure { shot, .. } | Moment::Raining { shot, .. } => (stage, shot),
     };
     let plate = plate(
         PlateKey {
@@ -409,7 +407,8 @@ impl RenderOnce for Cootje {
         face.features = FontFeatures::disable_ligatures();
         let look = Look {
             face,
-            size: window.rem_size() * (TEXT_REMS * scale),
+            size: window.rem_size() * TEXT_REMS,
+            figure_scale: scale,
             perch_height: window.rem_size() * (PERCH_REMS * scale),
             opacity,
             body: theme::signature(cx),
