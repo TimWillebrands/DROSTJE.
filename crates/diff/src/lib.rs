@@ -128,15 +128,7 @@ impl Patch {
         else {
             return Err(LocationError::NoFile);
         };
-        let file = &self.rows[file_ix];
-        let path = file.text.to_string();
-        if let RowKind::File(FileHeader {
-            change: FileChange::Deleted,
-            ..
-        }) = file.kind
-        {
-            return Err(LocationError::Deleted(path));
-        }
+        let path = self.rows[file_ix].working_tree_path()?;
         let after = || {
             self.rows[ix..]
                 .iter()
@@ -164,7 +156,7 @@ impl Patch {
                 }),
         };
         Ok(Location {
-            path,
+            path: path.into(),
             line: line.unwrap_or(1).max(1),
         })
     }
@@ -177,6 +169,18 @@ pub struct Row {
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
     pub emphasis: Vec<std::ops::Range<usize>>,
+}
+
+impl Row {
+    pub fn working_tree_path(&self) -> Result<&str, LocationError> {
+        match &self.kind {
+            RowKind::File(file) if file.change == FileChange::Deleted => {
+                Err(LocationError::Deleted(self.text.to_string()))
+            }
+            RowKind::File(_) => Ok(&self.text),
+            _ => Err(LocationError::NoFile),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

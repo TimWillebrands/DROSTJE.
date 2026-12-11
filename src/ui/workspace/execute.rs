@@ -481,9 +481,7 @@ impl Workspace {
                 None
             }
             Command::OpenChangeInNeovim => {
-                if self.open_change_reason(cx).is_none() {
-                    self.open_selected_change(window, cx);
-                }
+                self.open_selected_change(window, cx);
                 None
             }
             Command::RefreshConversationDiff => {

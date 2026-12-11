@@ -53,7 +53,9 @@ Concepten worden bewaard als je de editor of een veld verlaat, van thread wissel
 
 Open een bestand door op een pad in het gesprek te klikken, of gebruik `Cmd-Alt-O`. Het opent in een Neovim-tab met je eigen config en plugins. De ingebouwde Ghostty-terminal gebruikt je eigen shell.
 
-In **Changes** bekijk je de diff inline of naast elkaar. Return opent de geselecteerde regel in Neovim; `s` wisselt de weergave. Terminaltabs blijven draaien als je van thread wisselt, maar beginnen na een app-herstart opnieuw.
+In **Changes** bekijk je de diff inline of naast elkaar; `s` wisselt de weergave. Druk op Return op een bestandskop om het bestand in de geïntegreerde Neovim te openen, of op een regel om daar verder te lezen. Met **Reviewed** of `r` markeer je het huidige bestand als nagekeken: de diff klapt dicht, maar de bestandskop blijft staan. Haal het vinkje weg om de diff weer te zien. Verandert de diff, dan klapt het bestand vanzelf weer open.
+
+Terminaltabs blijven draaien als je van thread wisselt, maar beginnen na een app-herstart opnieuw.
 
 ### Agents en worktrees
 

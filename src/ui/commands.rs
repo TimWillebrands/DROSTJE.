@@ -203,6 +203,7 @@ pub struct OpenFileReference {
 }
 
 pub const REVIEWED_LABEL: &str = "Reviewed";
+pub const VIEW_HOST_FILE_LABEL: &str = "View Host file";
 
 #[derive(Clone, Default, PartialEq, Action)]
 #[action(no_json)]
@@ -530,7 +531,7 @@ impl Command {
             Self::RefreshConversationDiff => "Refresh conversation changes",
             Self::ToggleChangesLayout => "Toggle side-by-side changes",
             Self::ToggleChangeReviewed => "Toggle file reviewed",
-            Self::OpenChangeInNeovim => "Open change in Neovim",
+            Self::OpenChangeInNeovim => "Open in Neovim",
             Self::ToggleReview => "Toggle pull request review",
             Self::RefreshReview => "Refresh pull request review",
             Self::OpenPullRequest => "Open pull request in browser",

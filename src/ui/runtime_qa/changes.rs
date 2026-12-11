@@ -43,12 +43,23 @@ async fn changes_review_marks_follow_files_and_persist(cx: &mut TestAppContext) 
         &fixture.workspace,
         |workspace, window, cx| workspace.focus_region(Region::Thread, window, cx),
     );
-    cx.simulate_keystrokes(fixture.window.into(), "secondary-alt-l g g r");
+    let cursor = |cx: &mut TestAppContext| {
+        cx.update_window(fixture.window.into(), |_, window, cx| {
+            fixture.workspace.read(cx).changes_cursor(id, window, cx)
+        })
+        .unwrap()
+    };
+    cx.simulate_keystrokes(fixture.window.into(), "secondary-alt-l g g j r");
     until(cx, "reviewed notes", Duration::from_secs(5), |cx| {
         reviewed_file(fixture.state.read(cx), id, "notes.txt")
     })
     .await;
     draw_changes(cx, &fixture).await;
+    assert_eq!(
+        cursor(cx),
+        (Some(0), true),
+        "reviewing a hunk focuses its file header"
+    );
     cx.update_window(fixture.window.into(), |_, window, cx| {
         let selector = format!("review-change-{id}-notes.txt");
         for _ in 0..20 {
@@ -103,6 +114,18 @@ async fn changes_review_marks_follow_files_and_persist(cx: &mut TestAppContext) 
             );
             cx.simulate_keystrokes(fixture.window.into(), "s");
             draw_changes(cx, &fixture).await;
+            cx.simulate_keystrokes(fixture.window.into(), "shift-g");
+            draw_changes(cx, &fixture).await;
+            assert_eq!(
+                cursor(cx),
+                (Some(1), true),
+                "only the two file headers remain"
+            );
+            assert!(
+                VisualTestContext::from_window(fixture.window.into(), cx)
+                    .debug_bounds("review-change-source.rs")
+                    .is_some()
+            );
             assert!(cx.read(|cx| reviewed_file(fixture.state.read(cx), id, "notes.txt")));
         }
     }
@@ -118,6 +141,13 @@ async fn changes_review_marks_follow_files_and_persist(cx: &mut TestAppContext) 
         },
     )
     .await;
+    draw_changes(cx, &fixture).await;
+    cx.simulate_keystrokes(fixture.window.into(), "shift-g");
+    draw_changes(cx, &fixture).await;
+    assert!(
+        cursor(cx).0.is_some_and(|ix| ix > 1),
+        "the edited file's lines are selectable again"
+    );
     until(cx, "review marks persisted", Duration::from_secs(5), |cx| {
         fixture.state.read(cx).pending_writes == 0
     })
@@ -339,30 +369,24 @@ async fn changes_list_is_keyboard_driven_and_opens_neovim(cx: &mut TestAppContex
     let conversation = new_conversation(cx, &fixture).await;
     let root = cx.read(|cx| fixture.state.read(cx).project().unwrap().root.clone());
     fs::write(root.join("notes.txt"), "after\n").unwrap();
-    fs::write(root.join("sidebar-new.txt"), "visible\n").unwrap();
+    fs::write(root.join("sidebar-new.txt"), "first\nsecond\n").unwrap();
     cx.dispatch_action(fixture.window.into(), commands::RefreshConversationDiff);
     until(cx, "working tree diff", Duration::from_secs(5), |cx| {
         fixture
             .state
             .read(cx)
             .conversation_diff(conversation)
+            .filter(|diff| !diff.loading)
             .and_then(|diff| diff.result.as_ref())
             .is_some_and(|result| result.as_ref().is_ok_and(|diff| diff.changed_files == 2))
     })
     .await;
-    for _ in 0..3 {
-        cx.run_until_parked();
-        cx.update_window(fixture.window.into(), |_, window, cx| {
-            window.simulate_next_frame(cx);
-            window.refresh();
-            window.draw(cx).clear(cx);
-        })
-        .unwrap();
-    }
+    draw_changes(cx, &fixture).await;
     let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
     assert!(visual.debug_bounds("conversation-diff-patch").is_some());
     assert!(visual.debug_bounds("toggle-changes-layout").is_some());
     assert!(visual.debug_bounds("open-change-in-neovim").is_some());
+    assert!(visual.debug_bounds("open-change-notes.txt").is_some());
 
     update_workspace(
         cx,
@@ -384,76 +408,76 @@ async fn changes_list_is_keyboard_driven_and_opens_neovim(cx: &mut TestAppContex
     };
     assert_eq!(
         cursor(cx),
-        (None, true),
-        "Cmd-Alt-l reaches the Changes list"
+        (Some(0), true),
+        "Cmd-Alt-l reaches the first file header"
     );
-    cx.simulate_keystrokes(fixture.window.into(), "shift-g");
+    assert!(cx.read(|cx| fixture.workspace.read(cx).open_change_reason(cx).is_none()));
+    cx.simulate_keystrokes(fixture.window.into(), "r");
+    until(cx, "reviewed first file", Duration::from_secs(5), |cx| {
+        reviewed_file(fixture.state.read(cx), conversation, "notes.txt")
+    })
+    .await;
+    draw_changes(cx, &fixture).await;
+    cx.simulate_keystrokes(fixture.window.into(), "j");
     cx.run_until_parked();
-    let (last, _) = cursor(cx);
-    cx.simulate_keystrokes(fixture.window.into(), "g g j j j");
+    assert_eq!(cursor(cx), (Some(1), true));
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let button = visual
+        .debug_bounds("open-change-notes.txt")
+        .expect("the folded header retains its editor button");
+    visual.simulate_click(button.center(), Modifiers::default());
+    until(cx, "folded file in Neovim", Duration::from_secs(10), |cx| {
+        fixture.workspace.read(cx).neovim_tabs(cx).len() == 1
+    })
+    .await;
+    let (_, target) = cx.read(|cx| fixture.workspace.read(cx).neovim_tabs(cx))[0].clone();
+    assert_eq!(
+        target.file,
+        Some(fs::canonicalize(root.join("notes.txt")).unwrap())
+    );
+    assert_eq!(target.line, Some(1));
+    cx.simulate_keystrokes(fixture.window.into(), "ctrl-shift-tab");
+    draw_changes(cx, &fixture).await;
+    cx.simulate_keystrokes(fixture.window.into(), "secondary-alt-l");
     cx.run_until_parked();
-    assert_eq!(cursor(cx), (Some(3), true));
-    assert!(last.is_some_and(|last| last > 3));
+    assert_eq!(
+        cursor(cx),
+        (Some(0), true),
+        "returning keeps the header cursor"
+    );
     cx.simulate_keystrokes(fixture.window.into(), "s");
     until(cx, "side-by-side layout", Duration::from_secs(5), |cx| {
         fixture.state.read(cx).changes_layout() == crate::app::ChangesLayout::SideBySide
     })
     .await;
-    for _ in 0..3 {
-        cx.run_until_parked();
-        cx.update_window(fixture.window.into(), |_, window, cx| {
-            window.simulate_next_frame(cx);
-            window.refresh();
-            window.draw(cx).clear(cx);
-        })
-        .unwrap();
-    }
+    draw_changes(cx, &fixture).await;
     assert!(
         VisualTestContext::from_window(fixture.window.into(), cx)
             .debug_bounds("conversation-diff-patch")
             .is_some()
     );
     assert!(cursor(cx).1, "switching layout keeps focus in the list");
-    cx.simulate_keystrokes(fixture.window.into(), "g g j j");
+    cx.simulate_keystrokes(fixture.window.into(), "g g j");
     cx.run_until_parked();
-    assert_eq!(cursor(cx).0, Some(2));
+    assert_eq!(cursor(cx), (Some(1), true));
+    cx.simulate_keystrokes(fixture.window.into(), "shift-g");
+    cx.run_until_parked();
+    assert!(cursor(cx).0.is_some_and(|ix| ix > 1));
     cx.simulate_keystrokes(fixture.window.into(), "enter");
     until(
         cx,
-        "Neovim tab on the change",
+        "selected live line in Neovim",
         Duration::from_secs(10),
-        |cx| fixture.workspace.read(cx).neovim_tabs(cx).len() == 1,
+        |cx| fixture.workspace.read(cx).neovim_tabs(cx).len() == 2,
     )
     .await;
-    let (_, target) = cx.read(|cx| fixture.workspace.read(cx).neovim_tabs(cx))[0].clone();
-    assert_eq!(
-        target.file.as_deref(),
-        Some(fs::canonicalize(root.join("notes.txt")).unwrap().as_path())
-    );
-    assert_eq!(target.line, Some(1));
-    cx.simulate_keystrokes(fixture.window.into(), "ctrl-shift-tab");
-    for _ in 0..3 {
-        cx.run_until_parked();
-        cx.update_window(fixture.window.into(), |_, window, cx| {
-            window.simulate_next_frame(cx);
-            window.refresh();
-            window.draw(cx).clear(cx);
-        })
-        .unwrap();
-    }
-    cx.simulate_keystrokes(fixture.window.into(), "secondary-alt-l");
-    cx.run_until_parked();
-    assert_eq!(
-        cursor(cx),
-        (Some(2), true),
-        "the list keeps its cursor and takes focus again"
-    );
-    cx.simulate_keystrokes(fixture.window.into(), "s");
-    cx.run_until_parked();
-    assert_eq!(
-        cx.read(|cx| fixture.state.read(cx).changes_layout()),
-        crate::app::ChangesLayout::Inline
-    );
+    let file = fs::canonicalize(root.join("sidebar-new.txt")).unwrap();
+    let tabs = cx.read(|cx| fixture.workspace.read(cx).neovim_tabs(cx));
+    let (_, target) = tabs
+        .iter()
+        .find(|(_, target)| target.file.as_ref() == Some(&file))
+        .expect("the selected line opens the second file");
+    assert_eq!(target.line, Some(2));
 
     fs::write(root.join("notes.txt"), "before\n").unwrap();
     fs::remove_file(root.join("sidebar-new.txt")).unwrap();
