@@ -229,6 +229,10 @@ cargo test -p drostje --features runtime-qa --lib <testnaam> -- --ignored --noca
 
 De scenario’s staan als genegeerde tests in `src/ui/runtime_qa/` en `tests/`. Hun `ignore`-reden vermeldt eventuele extra vereisten. De grotere stack hierboven is nodig voor diepe debug-scenario’s.
 
+Met `python3 tools/feedback/scenario.py record <exacte-libtestnaam>` bewaar je het resultaat in de Git-map van de huidige worktree. Voeg `--runtime-qa` toe voor een genegeerde desktoptest met een eigen tijdelijke repo. Met `compare <testnaam> <basis-worktree> <nieuwe-worktree> --assertion <bestand.rs:regel>` controleer je of dezelfde assertie eerst faalt en daarna de test slaagt; het bestand met de assertie moet identiek zijn. De looptijd omvat ook compilatie.
+
+`python3 tools/feedback/evidence.py run_list` toont de laatste 32 runs; `run_summary <id>`, `run_events <id>` en `run_metrics` lezen dezelfde gegevens. Start voor MCP `python3 tools/feedback/mcp_server.py` via stdio vanuit de gewenste worktree. Voor analyse over meerdere worktrees schrijft `evidence.py export_runs` alle runs als NDJSON naar stdout; DuckDB kan deze bestanden samen lezen met `read_ndjson_auto('runs-*.ndjson')`.
+
 Android-schermtests op macOS:
 
 ```sh

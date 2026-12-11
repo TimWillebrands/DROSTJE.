@@ -5,6 +5,7 @@ Desktop app (Rust 2024, GPUI through `gpui-kit`; a Cargo workspace whose domain 
 ## Done means
 
 - `cargo check --all-targets` and `cargo test` pass for the whole workspace (both cover every crate). `cargo test` makes no provider calls, so run it freely.
+- For a test run another agent can diagnose, use `python3 tools/feedback/suite.py` from the root (optional `-p PACKAGE --lib --exact TEST`). It runs Cargo and records a worktree-local report. Read it with MCP `run_summary` or `python3 tools/feedback/evidence.py run_summary RUN_ID`.
 - `rustfmt --edition 2024 <files>` on the files you touched only (`cargo fmt -- <files>` reformats whole packages); the tree often holds other people's work in progress.
 - `cargo clippy --all-targets` shows no warning your change introduced.
 - No comments and no new Markdown: `cargo test` runs `crates/lint`, which rejects any comment except `// SAFETY:` above `unsafe` and any `.md` file outside its list. Say it in a name, type, test, `expect` message or error instead; report results in the conversation, not in files.

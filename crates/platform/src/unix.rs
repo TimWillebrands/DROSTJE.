@@ -366,8 +366,13 @@ mod tests {
 
     #[test]
     fn unix_socket_connects_without_blocking_and_reports_this_user_as_peer() {
-        let directory = std::env::temp_dir().join(format!("drostje-unix-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&directory).unwrap();
+        use std::os::unix::fs::DirBuilderExt;
+        let directory =
+            std::path::Path::new("/tmp").join(format!("drostje-unix-{}", uuid::Uuid::new_v4()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
         let path = directory.join("peer.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let mut stream = connect_unix_nonblocking(&path).unwrap();
