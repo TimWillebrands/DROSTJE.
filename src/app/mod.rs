@@ -9,6 +9,8 @@ pub use bootstrap::Bootstrap;
 pub use branches::{BranchAction, BranchChoice, BranchList, BranchListing, FetchStatus};
 mod commit;
 mod conversation;
+mod editing;
+pub use editing::EditingMode;
 mod events;
 pub use events::AppEvent;
 mod factory;

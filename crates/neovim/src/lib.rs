@@ -109,6 +109,7 @@ pub enum NvimCommand {
     },
     Theme(NvimTheme),
     Focus(bool),
+    StandardEditing(bool),
     SetComposition(bool),
     Replace {
         key: DraftKey,

@@ -211,6 +211,7 @@ impl SurfaceContent {
                 (
                     field.label,
                     Select::new(&field.state)
+                        .accessibility_label(field.label)
                         .disabled(readonly)
                         .into_any_element(),
                     field.key,

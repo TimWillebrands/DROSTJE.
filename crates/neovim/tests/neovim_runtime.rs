@@ -160,6 +160,50 @@ fn immediately_snapshot_and_switch_after_modal_typing() {
 }
 
 #[test]
+#[ignore = "requires installed Neovim; edits retained scratch drafts without provider calls"]
+fn standard_editing_preserves_the_insertion_point_and_revisions() {
+    smol::block_on(async {
+        let runtime = Runtime::start().await;
+        runtime
+            .editor
+            .try_command(NvimCommand::StandardEditing(true))
+            .unwrap();
+        let first = runtime.draft("seed").await;
+        runtime.keys("<End>!<Esc>dd").await;
+        let before = runtime.editor.snapshot(first.clone()).await.unwrap();
+        assert_eq!(before.text, "seed!dd");
+        runtime.keys("<Left><BS>X").await;
+        let second = runtime.draft("another").await;
+        runtime.keys("<End><CR>draft").await;
+        runtime.editor.focus_draft(first.clone()).await.unwrap();
+        runtime.keys("Z").await;
+        assert_eq!(
+            runtime.editor.snapshot(first.clone()).await.unwrap().text,
+            "seed!XZd"
+        );
+        assert!(
+            !runtime
+                .editor
+                .replace_if_revision(first.clone(), before.revision(), String::new())
+                .await
+                .unwrap()
+        );
+        runtime.editor.restart().await.unwrap();
+        runtime.keys("<End><Esc>j").await;
+        assert_eq!(
+            runtime.editor.snapshot(first).await.unwrap().text,
+            "seed!XZdj"
+        );
+        assert_eq!(
+            runtime.editor.snapshot(second).await.unwrap().text,
+            "another\ndraft"
+        );
+        assert!(runtime.diagnostics.lock().is_empty());
+        runtime.close().await;
+    });
+}
+
+#[test]
 #[ignore = "requires a real Neovim executable; measures isolated input-to-grid delivery"]
 fn queued_typing_burst_reaches_grid_without_snapshot_or_redraw() {
     smol::block_on(async {

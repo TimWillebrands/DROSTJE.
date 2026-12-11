@@ -52,18 +52,27 @@ impl PromptEditor {
             composition: false,
             window_inactive: false,
             focus: cx.focus_handle(),
-            _subscriptions: vec![cx.subscribe(
-                &state,
-                |this, _, change: &crate::app::PresentationChange, cx| {
-                    if matches!(change, crate::app::PresentationChange::Thread(_)) {
-                        this.sync_completion(cx);
-                    }
-                },
-            )],
+            _subscriptions: vec![
+                cx.observe(&state, |this, _, cx| this.sync_editing_mode(cx)),
+                cx.subscribe(
+                    &state,
+                    |this, _, change: &crate::app::PresentationChange, cx| {
+                        if matches!(change, crate::app::PresentationChange::Thread(_)) {
+                            this.sync_completion(cx);
+                        }
+                    },
+                ),
+            ],
             switch_task: None,
             completion: None,
             dismissed_query: None,
             command_note: None,
+        }
+    }
+
+    fn sync_editing_mode(&self, cx: &mut Context<Self>) {
+        if let (Some(view), Some(mode)) = (&self.view, self.state.read(cx).editing_mode()) {
+            view.update(cx, |view, cx| view.set_editing_mode(mode, cx));
         }
     }
 
@@ -290,7 +299,10 @@ impl PromptEditor {
                                 }
                                 NvimViewEvent::CompositionChanged(composing) => {
                                     this.composition = *composing;
-                                    if !composing { this.sync(window, cx); }
+                                    if !composing {
+                                        this.sync_editing_mode(cx);
+                                        this.sync(window, cx);
+                                    }
                                 }
                                 NvimViewEvent::Ready => {
                                     this.state.update(cx, |state, cx| { state.editor_error = None; cx.notify(); });
@@ -337,6 +349,7 @@ impl PromptEditor {
                             view.update(cx, |view, cx| view.focus(window, cx));
                         }
                         this.view = Some(view);
+                        this.sync_editing_mode(cx);
                         this.sync(window, cx);
                     }
                     Err(error) => this.failed(format!("Neovim could not start: {error:#}. Configure Neovim in Settings, then restart the editor."), cx),

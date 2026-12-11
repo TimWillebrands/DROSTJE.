@@ -1,5 +1,5 @@
 use crate::{
-    app::{AppState, Bootstrap},
+    app::{AppState, Bootstrap, EditingMode},
     store::Store,
     ui::{
         commands,
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<AppState>, Entity<Workspace>) {
     cx.dispatcher.allow_parking();
-    let directory = std::env::temp_dir().join(format!("drostje-rain-ui-{}", Uuid::new_v4()));
+    let directory = std::env::temp_dir().join(format!("drostje-settings-ui-{}", Uuid::new_v4()));
     let store = Store::open(directory.join("ui")).unwrap();
     let snapshot = smol::block_on(store.snapshot()).unwrap();
     cx.update(|cx| {
@@ -39,6 +39,7 @@ fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<AppState>, Entity<W
         )
     });
     state.update(cx, |state, _| {
+        state.set_editing_mode(EditingMode::Vim);
         state.set_setting(
             "factory_data_root",
             serde_json::json!(directory.join("factory")),
@@ -143,6 +144,60 @@ fn saved(cx: &mut TestAppContext, state: &Entity<AppState>) -> Rain {
 }
 
 #[gpui_kit::test]
+fn editing_mode_changes_only_after_saving_settings(cx: &mut TestAppContext) {
+    let (window, state, workspace) = open(cx);
+    for (before, motion, after) in [
+        (EditingMode::Vim, "up", EditingMode::Standard),
+        (EditingMode::Standard, "down", EditingMode::Vim),
+    ] {
+        open_settings(cx, window, &workspace);
+        cx.update_window(window, |_, window, cx| {
+            let select = workspace
+                .read(cx)
+                .dialog
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .select(EditingMode::KEY)
+                .unwrap();
+            assert_eq!(
+                select.read(cx).selected_value().map(String::as_str),
+                Some(before.saved())
+            );
+            let focus = select.focus_handle(cx);
+            for _ in 0..64 {
+                if focus.is_focused(window) {
+                    break;
+                }
+                window.press("tab", cx);
+            }
+            assert!(focus.is_focused(window), "Tab reaches Editing mode");
+            window.press("enter", cx);
+            window.press(motion, cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| state.read(cx).editing_mode()), Some(before));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            for _ in 0..64 {
+                if window.find("dialog-confirm").focused() == Some(true) {
+                    break;
+                }
+                window.press("shift-tab", cx);
+            }
+            assert_eq!(window.find("dialog-confirm").focused(), Some(true));
+            window.press("space", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.read(|cx| workspace.read(cx).dialog.is_none()));
+        assert_eq!(cx.read(|cx| state.read(cx).editing_mode()), Some(after));
+    }
+}
+
+#[gpui_kit::test]
 fn rain_settings_are_typed_checked_and_saved_from_the_keyboard(cx: &mut TestAppContext) {
     let (window, state, workspace) = open(cx);
     open_settings(cx, window, &workspace);
@@ -210,12 +265,17 @@ fn rain_settings_are_typed_checked_and_saved_from_the_keyboard(cx: &mut TestAppC
     assert_eq!(typed(cx, &workspace, RainKnob::TracerChance), "12.5");
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        window.scroll(
-            "rain_speed",
-            ScrollDelta::Pixels(point(px(0.), px(-600.))),
-            cx,
-        );
-        window.render_frame(cx);
+        for _ in 0..24 {
+            if window.find("restore-rain-defaults").visible() {
+                break;
+            }
+            window.scroll(
+                "dialog-body",
+                ScrollDelta::Pixels(point(px(0.), px(-240.))),
+                cx,
+            );
+            window.render_frame(cx);
+        }
         window.click("restore-rain-defaults", cx);
     })
     .unwrap();

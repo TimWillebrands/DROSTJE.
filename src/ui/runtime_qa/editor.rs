@@ -2,6 +2,62 @@ use super::*;
 
 #[gpui_kit::test]
 #[ignore = "requires disposable DROSTJE_RUNTIME_FIXTURE and installed Neovim; no provider turns"]
+async fn standard_composer_edits_the_same_draft_across_mode_changes(cx: &mut TestAppContext) {
+    use crate::app::EditingMode;
+
+    let fixture = open_fixture(cx, None).await;
+    let key = DraftKey::Thread(new_conversation(cx, &fixture).await);
+    let editor = cx.read(|cx| fixture.state.read(cx).editor.clone().unwrap());
+    fixture.state.update(cx, |state, cx| {
+        state.set_editing_mode(EditingMode::Standard);
+        cx.notify();
+    });
+    update_workspace(
+        cx,
+        fixture.window,
+        &fixture.workspace,
+        |workspace, window, cx| {
+            workspace.focus_composer(window, cx);
+        },
+    );
+    cx.simulate_keystrokes(
+        fixture.window.into(),
+        "a b escape d d left backspace enter k",
+    );
+    let first = editor.snapshot(key.clone()).await.unwrap();
+    assert_eq!(first.text, "ab\nkd");
+
+    cx.simulate_keystrokes(fixture.window.into(), "end shift-left z");
+    let edited = editor.snapshot(key.clone()).await.unwrap();
+    assert_eq!(edited.text, "ab\nkz");
+    assert!(
+        !editor
+            .replace_if_revision(key.clone(), first.revision(), String::new())
+            .await
+            .unwrap()
+    );
+    cx.simulate_keystrokes(fixture.window.into(), "secondary-a secondary-a h e l l o");
+    assert_eq!(editor.snapshot(key.clone()).await.unwrap().text, "hello");
+
+    fixture.state.update(cx, |state, cx| {
+        state.set_editing_mode(EditingMode::Vim);
+        cx.notify();
+    });
+    cx.simulate_keystrokes(fixture.window.into(), "escape 0 x");
+    assert_eq!(editor.snapshot(key.clone()).await.unwrap().text, "ello");
+    fixture.state.update(cx, |state, cx| {
+        state.set_editing_mode(EditingMode::Standard);
+        cx.notify();
+    });
+    cx.simulate_keystrokes(fixture.window.into(), "end escape j");
+    let saved = editor.snapshot(key.clone()).await.unwrap();
+    assert_eq!(saved.text, "elloj");
+    assert_eq!(saved.generation, first.generation);
+    quit(cx, &fixture).await;
+}
+
+#[gpui_kit::test]
+#[ignore = "requires disposable DROSTJE_RUNTIME_FIXTURE and installed Neovim; no provider turns"]
 async fn editor_startup_failure_and_restart_preserve_draft(cx: &mut TestAppContext) {
     let fixture = open_fixture_with_editor(cx, None, Some("/nonexistent/drostje-qa-neovim")).await;
     cx.dispatch_action(fixture.window.into(), commands::NewConversation);

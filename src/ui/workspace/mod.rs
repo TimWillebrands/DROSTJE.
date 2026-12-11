@@ -15,6 +15,7 @@ pub mod projects;
 mod rename;
 mod sidebar_tabs;
 mod space;
+mod startup;
 mod tabs;
 mod terminal;
 mod terminal_tabs;
@@ -703,8 +704,8 @@ impl Render for Recovery {
 #[path = "desktop_alerts_ui_tests.rs"]
 mod desktop_alerts_ui_tests;
 #[cfg(all(test, feature = "runtime-qa"))]
-#[path = "shutdown_ui_tests.rs"]
-mod shutdown_ui_tests;
+#[path = "root_ui_tests.rs"]
+mod root_ui_tests;
 #[cfg(all(test, feature = "runtime-qa"))]
 #[path = "tabs_ui_tests.rs"]
 mod tabs_ui_tests;

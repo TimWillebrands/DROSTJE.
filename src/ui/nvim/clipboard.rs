@@ -9,12 +9,12 @@ pub(super) enum ClipboardChord {
     Paste,
 }
 
-pub(super) fn clipboard_chord(key: &Keystroke) -> Option<ClipboardChord> {
+pub(super) fn clipboard_chord(key: &Keystroke, standard: bool) -> Option<ClipboardChord> {
     let modifiers = key.modifiers;
     let native = if cfg!(target_os = "macos") {
         modifiers.platform && !modifiers.control && !modifiers.alt && !modifiers.shift
     } else {
-        modifiers.control && modifiers.shift && !modifiers.platform && !modifiers.alt
+        modifiers.control && (standard || modifiers.shift) && !modifiers.platform && !modifiers.alt
     };
     if !native || modifiers.function {
         return None;
@@ -97,7 +97,8 @@ mod tests {
         } else {
             gpui_kit::OperatingSystem::Linux
         };
-        let chord = |source: &str| clipboard_chord(&Keystroke::parse_with_os(source, os).unwrap());
+        let chord =
+            |source: &str| clipboard_chord(&Keystroke::parse_with_os(source, os).unwrap(), false);
         let (native, vim) = if cfg!(target_os = "macos") {
             ("cmd", "ctrl-shift")
         } else {

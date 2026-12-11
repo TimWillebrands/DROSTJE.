@@ -84,10 +84,6 @@ impl SurfaceContent {
     }
 }
 
-#[cfg(all(test, feature = "runtime-qa"))]
-#[path = "rain_ui_tests.rs"]
-mod ui_tests;
-
 #[cfg(test)]
 mod tests {
     use super::{rain_field_description, typed_rain};

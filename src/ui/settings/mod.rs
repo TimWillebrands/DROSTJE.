@@ -11,6 +11,9 @@ mod rain;
 mod title_models;
 mod worktrees;
 
+#[cfg(all(test, feature = "runtime-qa"))]
+mod ui_tests;
+
 use super::workspace::Workspace;
 use crate::app::{AppState, PresentationChange};
 use crate::titles::InstalledModels;

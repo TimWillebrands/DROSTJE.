@@ -15,6 +15,7 @@ Read this before changing `src/ui/`. Generic component and cleanup rules live in
 
 The mouse is optional: every screen works end to end from the keyboard, and the palette (`Cmd-Shift-P`) reaches every command. Hover may reveal a shortcut, never the only copy of an action.
 
+- **Composer editing.** On first launch, offer Standard (type directly without Vim commands) and Vim (modal editing). Settings changes the same preference. Neither choice changes how a Draft is committed or submitted, or how a separate Neovim file tab works.
 - **Lists are Vim lists.** Every list, tree and picker answers `j`/`k` and arrows, `gg`/`G`, page keys and Return; trees also `h`/`l`. Give the list root `key_context("List …")` plus its own context, `track_focus`, and `on_action` for `SelectNext`, `SelectPrevious`, `SelectFirst`, `SelectLast`, `SelectPageUp`, `SelectPageDown`. Selection and focus are both visible and distinct.
 - **Panes are Vim windows.** `Cmd-Alt-h/j/k/l` and `Cmd-Alt`-arrows move from any surface, native inputs included, to the nearest visible pane beyond that edge that overlaps on the other axis. Focus stays put when there is no neighbour; it never wraps, jumps diagonally or skips a pane. Projects is reached from its adjacent thread only.
 - **Register focusable sidebar tabs in `Workspace::sidebar_focus_for`** (`src/ui/workspace/sidebar_tabs.rs`). Navigation and sidebar commands use the same target to detect focus and enter the tab. On return to a Conversation, restore focus to its prompt if it owned focus before the handoff.

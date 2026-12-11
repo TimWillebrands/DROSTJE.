@@ -192,6 +192,7 @@ struct Session {
     marker: Option<Marker>,
     vim_entered: bool,
     composition: bool,
+    standard_editing: bool,
     frozen: bool,
     theme: Option<NvimTheme>,
     detached: HashMap<u64, &'static str>,
@@ -214,6 +215,7 @@ impl Session {
             marker: None,
             vim_entered: false,
             composition: false,
+            standard_editing: false,
             frozen: false,
             theme: None,
             detached: HashMap::new(),
@@ -337,6 +339,9 @@ impl Session {
             vec![self.channel.into(), self.generation.to_string().into()],
         )
         .await?;
+        if self.standard_editing {
+            self.lua("drostje.standard_editing(true)", vec![]).await?;
+        }
         if let Some(theme) = self.theme {
             self.apply_theme(theme).await?;
         }
@@ -686,6 +691,22 @@ impl Session {
         }
         Ok(())
     }
+    async fn set_standard_editing(&mut self, enabled: bool) -> Result<()> {
+        let mode = self.call("nvim_get_mode", vec![]).await?;
+        let inserting = rpc::field(&mode, "mode")?.as_str() == Some("i")
+            && rpc::field(&mode, "blocking")?.as_bool() == Some(false);
+        if !inserting {
+            self.raw_input("<C-\\><C-N>").await?;
+            self.drain().await?;
+        }
+        self.lua("drostje.standard_editing(...)", vec![enabled.into()])
+            .await?;
+        if enabled && !inserting && self.active.is_some() {
+            self.call("nvim_command", vec!["startinsert".into()])
+                .await?;
+        }
+        Ok(())
+    }
     async fn marker(&mut self, kind: MarkerKind) -> Result<MarkerResponse> {
         ensure!(
             self.marker.is_none(),
@@ -701,10 +722,10 @@ impl Session {
             response: None,
         });
         let deadline = Instant::now() + MARKER_TIMEOUT;
-        let keys = if kind == MarkerKind::Snapshot {
-            "<Esc><F24>"
-        } else {
-            "<F23>"
+        let keys = match kind {
+            MarkerKind::Drain => "<F23>",
+            MarkerKind::Snapshot if self.standard_editing => "<F24>",
+            MarkerKind::Snapshot => "<Esc><F24>",
         };
         if let Err(error) = self.raw_input(keys).await {
             self.fail(error.to_string());
@@ -752,6 +773,9 @@ impl Session {
             .get_mut(&key)
             .context("Neovim draft is no longer available")?
             .insert = mode.starts_with('i');
+        if self.standard_editing && preserve_insert_cursor {
+            self.raw_input("<C-\\><C-N>").await?;
+        }
         let snapshot = self
             .marker(MarkerKind::Snapshot)
             .await?
@@ -871,7 +895,7 @@ impl Session {
         while !line.is_char_boundary(col) {
             col -= 1;
         }
-        let insert = draft.insert || draft.snapshot.text.is_empty();
+        let insert = self.standard_editing || draft.insert || draft.snapshot.text.is_empty();
         let at_end = col == line.len();
         self.call("nvim_set_current_buf", vec![handle]).await?;
         self.active = Some(key.clone());
@@ -922,6 +946,15 @@ impl Session {
             !mode.starts_with("no"),
             "Complete or cancel the unfinished Neovim operator before pasting"
         );
+        if self.standard_editing && !mode.starts_with('i') {
+            self.raw_input(if mode.starts_with('s') {
+                "<BS>"
+            } else {
+                "<C-\\><C-N>i"
+            })
+            .await?;
+            self.drain().await?;
+        }
         let accepted = self
             .call("nvim_paste", vec![text.into(), false.into(), (-1).into()])
             .await?;
@@ -1217,6 +1250,16 @@ impl Session {
             }
             NvimCommand::ResumeInput => self.frozen = false,
             NvimCommand::SetComposition(value) => self.composition = value,
+            NvimCommand::StandardEditing(enabled) => {
+                if self.standard_editing != enabled {
+                    if self.failed.is_none()
+                        && let Err(error) = self.set_standard_editing(enabled).await
+                    {
+                        self.fail(format!("Could not change editing mode: {error:#}"));
+                    }
+                    self.standard_editing = enabled;
+                }
+            }
             NvimCommand::Theme(theme) => {
                 if theme.colors().iter().any(|(_, color)| *color > 0xffffff) {
                     self.events.emit(NvimEvent::InputRejected(
@@ -1359,6 +1402,15 @@ impl Session {
                         }
                         NvimCommand::Copy { cut } => {
                             let mode = self.drain().await?;
+                            if self.standard_editing {
+                                if mode.starts_with('s') {
+                                    self.lua("drostje.copy_selection()", vec![]).await?;
+                                    if cut {
+                                        self.raw_input("<BS>").await?;
+                                    }
+                                }
+                                return Ok(());
+                            }
                             ensure!(
                                 mode.starts_with('v')
                                     || mode.starts_with('V')

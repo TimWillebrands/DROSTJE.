@@ -88,9 +88,7 @@ pub fn run() {
                     let view: AnyView = match bootstrap {
                         Ok(bootstrap) => {
                             let state = cx.new(|cx| app::AppState::new(bootstrap, cx));
-                            let workspace =
-                                cx.new(|cx| ui::workspace::Workspace::new(state, window, cx));
-                            cx.new(|_| ui::workspace::WorkspaceRoot::new(workspace))
+                            cx.new(|cx| ui::workspace::WorkspaceRoot::at_startup(state, window, cx))
                                 .into()
                         }
                         Err(error) => {

@@ -53,6 +53,7 @@ pub enum CaretPopupKey {
 
 pub struct NvimView {
     editor: NvimEditor,
+    editing_mode: crate::app::EditingMode,
     focus_handle: FocusHandle,
     _focus_subscriptions: Vec<Subscription>,
     _events: Task<()>,
@@ -146,6 +147,7 @@ impl NvimView {
         });
         Self {
             editor,
+            editing_mode: crate::app::EditingMode::Vim,
             focus_handle,
             _focus_subscriptions: subscriptions,
             _events: events,
@@ -178,6 +180,20 @@ impl NvimView {
 
     pub fn mode(&self) -> &str {
         &self.grid.mode
+    }
+
+    pub(super) fn set_editing_mode(
+        &mut self,
+        mode: crate::app::EditingMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing_mode != mode && !self.has_composition() {
+            self.editing_mode = mode;
+            self.send(
+                NvimCommand::StandardEditing(mode == crate::app::EditingMode::Standard),
+                cx,
+            );
+        }
     }
 
     pub fn set_caret_popup(&mut self, popup: Option<AnyView>, cx: &mut Context<Self>) {

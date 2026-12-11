@@ -21,8 +21,54 @@ function bridge.snapshot()
   notify('drostje_snapshot', bridge.sequence, buf, api.nvim_buf_get_changedtick(buf),
     api.nvim_buf_get_lines(buf, 0, -1, true), cursor(buf), vim.fn.mode(1))
 end
+local standard_keys = {
+  { 'i', '<Esc>', '<Nop>' },
+  { 's', '<Esc>', '<C-\\><C-N><Cmd>startinsert<CR>' },
+  { 's', '<BS>', '<C-G>"_d<Cmd>startinsert<CR>' },
+  { 's', '<Del>', '<C-G>"_d<Cmd>startinsert<CR>' },
+  { 'i', '<C-A>', '<C-O>gg<C-O>0<C-O>gh<C-O>G<C-O>$' },
+  { 's', '<C-A>', '<C-O>gg<C-O>0<C-O>o<C-O>G<C-O>$' },
+  { 'i', '<C-Z>', '<C-G>u<C-O>u' },
+  { 'i', '<C-Y>', '<C-O><C-R>' },
+  { 's', '<C-Z>', '<C-\\><C-N><Cmd>undo<CR><Cmd>startinsert<CR>' },
+  { 's', '<C-Y>', '<C-\\><C-N><Cmd>redo<CR><Cmd>startinsert<CR>' },
+}
+local function standard_mappings(buf, enabled)
+  for _, map in ipairs(standard_keys) do
+    if enabled then
+      vim.keymap.set(map[1], map[2], map[3], { buffer = buf, silent = true, nowait = true })
+    else
+      vim.keymap.del(map[1], map[2], { buffer = buf })
+    end
+  end
+end
+local standard_options = {
+  keymodel = 'startsel,stopsel', selectmode = 'mouse,key', selection = 'exclusive',
+  whichwrap = 'b,s,<,>,[,]', clipboard = '', showmode = false,
+}
+local saved_options
+function bridge.standard_editing(enabled)
+  if enabled then
+    saved_options = {}
+    for key, value in pairs(standard_options) do
+      saved_options[key] = vim.o[key]
+      vim.o[key] = value
+    end
+  else
+    for key, value in pairs(saved_options) do vim.o[key] = value end
+    saved_options = nil
+  end
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if vim.b[buf].drostje_draft then standard_mappings(buf, enabled) end
+  end
+end
+function bridge.copy_selection()
+  local lines = vim.fn.getregion(vim.fn.getpos('v'), vim.fn.getpos('.'), { type = 'v', exclusive = true })
+  notify('drostje_clipboard_set', lines, 'v')
+end
 function bridge.attach(buf)
   vim.b[buf].drostje_draft = true
+  if saved_options then standard_mappings(buf, true) end
   for _, mode in ipairs({ 'n', 'i', 'x', 's' }) do
     vim.keymap.set(mode, '<F24>', '<Cmd>lua drostje.snapshot()<CR>',
       { buffer = buf, silent = true, nowait = true })

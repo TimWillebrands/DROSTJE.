@@ -12,7 +12,12 @@ use crate::ui::{
     conversation::{CORNER_COOTJE_SETTING, RainKnob, corner_cootje_enabled},
     theme,
 };
-use crate::{app::AppState, harness, model::ModelKey, titles};
+use crate::{
+    app::{AppState, EditingMode},
+    harness,
+    model::ModelKey,
+    titles,
+};
 use gpui_kit::{
     component::{
         ActiveTheme, Sizable, ThemeMode,
@@ -65,6 +70,17 @@ pub(super) fn settings_controls(
     window: &mut Window,
     cx: &mut App,
 ) {
+    controls.select(
+        EditingMode::KEY,
+        "Editing mode",
+        vec![
+            Choice::new(EditingMode::Standard.saved(), "Standard"),
+            Choice::new(EditingMode::Vim.saved(), "Vim"),
+        ],
+        state.editing_mode().map_or("", EditingMode::saved),
+        window,
+        cx,
+    );
     for (key, label) in [
         ("remote_host_id", "Host ID"),
         ("remote_host_name", "Host name"),
@@ -521,6 +537,13 @@ impl SurfaceContent {
             titles::PROVIDER_SETTING,
             json!(self.value(titles::PROVIDER_SETTING, cx)),
         );
+        if let Some(mode) = self
+            .select(EditingMode::KEY)
+            .and_then(|select| select.read(cx).selected_value())
+            .and_then(|value| EditingMode::from_saved(value))
+        {
+            state.set_editing_mode(mode);
+        }
         state.set_setting("theme_mode", json!(mode));
         state.set_setting(
             CORNER_COOTJE_SETTING,
@@ -546,6 +569,9 @@ impl SurfaceContent {
             n => format!("{n} {noun}s"),
         };
         match key {
+            EditingMode::KEY => {
+                Some("Standard lets you type directly. Vim uses Normal and Insert modes.".into())
+            }
             titles::LLAMA_MODEL_SETTING => Some(match installed.map(|models| &models.llama) {
                 None => "Looking for downloaded models…".into(),
                 Some(Ok(models)) if models.is_empty() => {
@@ -681,6 +707,7 @@ impl SurfaceContent {
                     .default_open(true)
                     .resettable(false)
                     .groups([
+                        fields("Composer", &[EditingMode::KEY]),
                         appearance,
                         rain,
                         tools,
@@ -695,6 +722,7 @@ impl SurfaceContent {
         v_flex()
             .id("dialog-body")
             .key_context("NativeInput")
+            .test_support()
             .size_full()
             .min_w_0()
             .min_h_0()

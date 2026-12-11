@@ -15,7 +15,8 @@ impl NvimView {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
-        if let Some(chord) = clipboard_chord(key) {
+        let standard = self.editing_mode == crate::app::EditingMode::Standard;
+        if let Some(chord) = clipboard_chord(key, standard) {
             if self.enabled() && !self.has_composition() {
                 match chord {
                     ClipboardChord::Copy => {
@@ -35,7 +36,7 @@ impl NvimView {
             cx.stop_propagation();
             return;
         }
-        if key.modifiers.platform {
+        if !standard && key.modifiers.platform {
             return;
         }
         if !self.writable {
@@ -57,7 +58,12 @@ impl NvimView {
         if !self.enabled() {
             return;
         }
-        if let Some(notation) = key_notation(key) {
+        let notation = if standard {
+            standard_key(key)
+        } else {
+            key_notation(key)
+        };
+        if let Some(notation) = notation {
             self.send(NvimCommand::Input(notation), cx);
             self.blink_epoch = Instant::now();
             window.prevent_default();
@@ -183,6 +189,52 @@ impl NvimView {
             }
         }
         cx.stop_propagation();
+    }
+}
+
+fn standard_key(key: &Keystroke) -> Option<String> {
+    let m = key.modifiers;
+    let shortcut = if cfg!(target_os = "macos") {
+        m.platform && !m.control
+    } else {
+        m.control && !m.platform
+    };
+    if shortcut && !m.alt {
+        let notation = match (key.key.as_str(), m.shift) {
+            ("a", false) => "<C-A>",
+            ("z", false) => "<C-Z>",
+            ("z", true) | ("y", false) => "<C-Y>",
+            ("left", false) if m.platform => "<Home>",
+            ("right", false) if m.platform => "<End>",
+            ("left", true) if m.platform => "<S-Home>",
+            ("right", true) if m.platform => "<S-End>",
+            ("left", false) => "<C-Left>",
+            ("right", false) => "<C-Right>",
+            ("backspace", false) => "<C-W>",
+            _ => return None,
+        };
+        return Some(notation.into());
+    }
+    if m.control || m.platform {
+        return None;
+    }
+    if m.alt {
+        return match (key.key.as_str(), m.shift) {
+            ("left", false) => Some("<C-Left>".into()),
+            ("right", false) => Some("<C-Right>".into()),
+            ("backspace", false) => Some("<C-W>".into()),
+            _ => None,
+        };
+    }
+    match key.key.as_str() {
+        "enter" | "return" if m.shift => Some("<CR>".into()),
+        "escape" | "enter" | "return" | "tab" | "backspace" | "delete" if !m.shift => {
+            key_notation(key)
+        }
+        "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" => {
+            key_notation(key)
+        }
+        _ => None,
     }
 }
 

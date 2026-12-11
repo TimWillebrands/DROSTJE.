@@ -276,7 +276,11 @@ impl EntityInputHandler for NvimView {
                 self.replace(target, range, text, cx);
             }
         } else {
-            self.send(NvimCommand::Input(text.replace('<', "<LT>")), cx);
+            let command = match self.editing_mode {
+                crate::app::EditingMode::Standard => NvimCommand::Paste(text.into()),
+                crate::app::EditingMode::Vim => NvimCommand::Input(text.replace('<', "<LT>")),
+            };
+            self.send(command, cx);
             return;
         }
         cx.notify();

@@ -30,9 +30,11 @@ Ontbreekt er een tool? **Settings → Tools** laat zien wat er nodig is en waar 
 
 ### Je eerste Conversation
 
+Kies bij de eerste start **Standard** om meteen te typen of **Vim** om met Vim-modi te werken. Je kunt later wisselen in Settings.
+
 1. Kies **Add project…** en open een Git-repo.
 2. Klik op de **+** naast het project en kies een agent. Met `Cmd-N` start je de standaardagent van het project.
-3. Typ je prompt in de composer. Dat is Neovim: Return maakt een nieuwe regel, `Cmd-Return` verstuurt.
+3. Typ je prompt in de composer. Return maakt een nieuwe regel en `Cmd-Return` verstuurt je prompt.
 4. Volg de antwoorden en toolkaarten. In **Changes** zie je ondertussen wat er in je werkboom verandert.
 5. Vraagt de agent om toestemming of invoer, beantwoord dat dan op de kaart in de Conversation.
 6. Klaar om iets vast te leggen? **Commit…** boven de diff opent het commitformulier.
@@ -47,7 +49,7 @@ Een **Conversation** is een gesprek met een agent. Een **Thread** is zo’n Conv
 
 ### Prompts, bestanden en terminals
 
-De composer bewaart je concept, de **Draft**. Neovim werkt zoals je gewend bent, met modi, registers en undo. `:q`, `:wq` of `ZZ` verlaat de editor; je concept blijft staan. Plak afbeeldingen met `Cmd-V` of sleep bestanden in het gesprek.
+De composer bewaart je concept, de **Draft**. In de Vim-stand werkt Neovim met modi, registers en undo. `:q`, `:wq` of `ZZ` verlaat dan de editor; je concept blijft staan. Plak afbeeldingen met `Cmd-V` of sleep bestanden in het gesprek.
 
 Concepten worden bewaard als je de editor of een veld verlaat, van thread wisselt of iets bevestigt. Tijdens het typen is er geen opslagtimer. Bij een crash kun je daardoor de laatste onopgeslagen tekst verliezen.
 
