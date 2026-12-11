@@ -114,6 +114,8 @@ De ingebouwde browser opent websites naast je Conversation. Agents kunnen pagina
 
 Een agent kan ook een interactieve pagina in het gesprek tonen, bijvoorbeeld om opties te vergelijken of je iets te laten invullen. Je kunt je antwoord aanpassen zolang de pagina openstaat. Na afronden klapt hij in met **Answered**.
 
+Na een herstart laadt een bewaarde browserpagina pas wanneer je haar bekijkt of een agent haar gebruikt. Je hoeft geen andere pagina te sluiten om een nieuwe te openen. Een verborgen pagina die al geladen is, behoudt tijdens de sessie ook niet-verstuurde invoer.
+
 Browserpagina’s hebben JavaScript en netwerktoegang met de rechten van de app. Servo draait in hetzelfde proces; een browsercrash kan dus de hele app sluiten. WebGL, downloads en extensies worden niet ondersteund.
 
 ### GitHub Issues en Azure Boards

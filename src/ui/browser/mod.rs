@@ -74,6 +74,12 @@ impl EventEmitter<BrowserLayout> for BrowserPane {}
 pub(super) struct BrowserChannel(pub Vec<ChannelEvent>);
 impl EventEmitter<BrowserChannel> for BrowserPane {}
 
+pub(super) struct RestoredArtifact {
+    pub theme: String,
+    pub docked: bool,
+    pub answered: bool,
+}
+
 pub struct BrowserPane {
     pub id: BrowserId,
     runtime: BrowserRuntime,
@@ -123,7 +129,8 @@ impl BrowserPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::open(id, url, None, runtime, window, cx)
+        runtime.open(id, url.clone());
+        Self::for_session(id, url, None, runtime, window, cx)
     }
 
     pub fn artifact(
@@ -135,23 +142,51 @@ impl BrowserPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut pane = Self::open(id, url, Some(theme), runtime, window, cx);
+        runtime.open_artifact(id, url.clone(), theme);
+        let mut pane = Self::for_session(id, url, None, runtime, window, cx);
         pane.set_artifact(title);
         pane
     }
 
-    fn open(
+    pub(super) fn restore(
         id: BrowserId,
         url: String,
-        artifact_theme: Option<String>,
+        title: String,
+        artifact: Option<RestoredArtifact>,
         runtime: BrowserRuntime,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        match artifact_theme {
-            Some(theme) => runtime.open_artifact(id, url.clone(), theme),
-            None => runtime.open(id, url.clone()),
+        let (theme, artifact_title, docked, answered) = match artifact {
+            Some(artifact) => (
+                Some(artifact.theme),
+                Some(title.clone()),
+                artifact.docked,
+                artifact.answered,
+            ),
+            None => (None, None, false, false),
+        };
+        runtime.restore(id, url.clone(), theme);
+        if artifact_title.is_some() && !answered {
+            runtime.command(id, BrowserCommand::SetContentSizing { enabled: true });
         }
+        let mut pane = Self::for_session(id, url, Some(title), runtime, window, cx);
+        pane.artifact = artifact_title;
+        pane.docked = docked;
+        pane.answered = answered;
+        pane.collapsed = answered;
+        pane
+    }
+
+    fn for_session(
+        id: BrowserId,
+        url: String,
+        restored_title: Option<String>,
+        runtime: BrowserRuntime,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let shown = restored_title.is_none();
         let dimensions = runtime
             .snapshot(id)
             .map(|snapshot| {
@@ -208,6 +243,9 @@ impl BrowserPane {
         }));
         let (wake, woken) = async_channel::bounded(1);
         let updates = cx.spawn_in(window, async move |pane, cx| {
+            if !shown && woken.recv().await.is_err() {
+                return;
+            }
             let mut delay = POLL_ACTIVE;
             loop {
                 let timer = cx.background_executor().timer(delay);
@@ -237,13 +275,13 @@ impl BrowserPane {
             revision: 0,
             converting: None,
             seen_revision: None,
-            visible: true,
+            visible: shown,
             painted: false,
             notified: false,
             unpainted_notify: false,
-            reported_shown: true,
+            reported_shown: shown,
             schedule: PollSchedule::default(),
-            poll_delay: POLL_ACTIVE,
+            poll_delay: if shown { POLL_ACTIVE } else { POLL_IDLE },
             wake,
             bounds: Bounds::default(),
             dimensions,
@@ -251,8 +289,8 @@ impl BrowserPane {
             fixed_viewport: None,
             pressed_buttons: [false; 3],
             url,
-            title: "Browser".into(),
-            loading: true,
+            title: restored_title.unwrap_or_else(|| "Browser".into()),
+            loading: shown,
             error: None,
             address_error: None,
             back: false,
@@ -333,6 +371,8 @@ impl BrowserPane {
                 Ok((width, height, scale.to_bits()))
             })
             .transpose()?;
+        self.runtime.activate(self.id)?;
+        self.wake_poll();
         if self.fixed_viewport == dimensions {
             return Ok(());
         }
@@ -442,7 +482,7 @@ impl BrowserPane {
         }
     }
 
-    fn wake_poll(&mut self) {
+    pub(super) fn wake_poll(&mut self) {
         self.schedule.wake();
         if self.poll_delay > POLL_ACTIVE {
             self.poll_delay = POLL_ACTIVE;
@@ -450,7 +490,7 @@ impl BrowserPane {
         }
     }
 
-    fn send(&mut self, command: BrowserCommand) {
+    pub(super) fn send(&mut self, command: BrowserCommand) {
         self.runtime.command(self.id, command);
         self.wake_poll();
     }
@@ -492,9 +532,10 @@ impl BrowserPane {
         {
             cx.emit(BrowserLayout);
         }
-        let navigated = self.url != snapshot.url || self.title != snapshot.title;
-        let changed = self.url != snapshot.url
-            || self.title != snapshot.title
+        let title_changed = (snapshot.document_revision != 0 || !snapshot.title.is_empty())
+            && self.title != snapshot.title;
+        let navigated = self.url != snapshot.url || title_changed;
+        let changed = navigated
             || self.loading != snapshot.loading
             || self.error != snapshot.error
             || self.back != snapshot.can_go_back
@@ -507,7 +548,9 @@ impl BrowserPane {
                 });
             }
         }
-        self.title = snapshot.title;
+        if title_changed {
+            self.title = snapshot.title;
+        }
         self.loading = snapshot.loading;
         self.error = snapshot.error;
         self.back = snapshot.can_go_back;
@@ -791,7 +834,6 @@ impl Focusable for BrowserPane {
 }
 impl Render for BrowserPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let prepare = cx.entity();
         let input = cx.entity();
         let toolbar = self.artifact.is_none().then(|| {
             let address_focused = self.address.focus_handle(cx).is_focused(window);
@@ -1097,11 +1139,17 @@ impl Render for BrowserPane {
             })
             .child(
                 canvas(
-                    move |bounds, window, cx| {
-                        prepare.update(cx, |pane, cx| pane.prepare(bounds, window, cx))
-                    },
+                    |_, _, _| (),
                     move |bounds, (), window, cx| {
+                        if bounds
+                            .intersect(&window.content_mask().bounds)
+                            .intersect(&Bounds::new(Default::default(), window.viewport_size()))
+                            .is_empty()
+                        {
+                            return;
+                        }
                         input.update(cx, |pane, cx| {
+                            pane.prepare(bounds, window, cx);
                             window.handle_input(
                                 &pane.focus,
                                 ElementInputHandler::new(bounds, cx.entity()),
@@ -1639,6 +1687,64 @@ mod drop_tests {
         })
         .unwrap();
         assert_eq!(runtime.is_visible(id), Some(true), "reopened");
+    }
+
+    #[gpui_kit::test]
+    fn restored_answered_artifact_stays_hidden_until_keyboard_expansion(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::initialize(None, None, cx);
+            crate::ui::commands::bind_keys(cx);
+        });
+        let runtime = BrowserRuntime::new();
+        runtime.shutdown();
+        let id = BrowserId::new_v4();
+        let mut pane = None;
+        let window = cx.add_window(|window, cx| {
+            let browser = cx.new(|cx| {
+                BrowserPane::restore(
+                    id,
+                    "about:blank".into(),
+                    "Saved answer".into(),
+                    Some(super::RestoredArtifact {
+                        theme: ":root{}".into(),
+                        docked: false,
+                        answered: true,
+                    }),
+                    runtime.clone(),
+                    window,
+                    cx,
+                )
+            });
+            pane = Some(browser.clone());
+            Root::new(
+                cx.new(|_| Host {
+                    pane: Some(browser),
+                }),
+                window,
+                cx,
+            )
+        });
+        let pane = pane.unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.find("artifact-answered").visible());
+            assert!(window.try_find("artifact-surface").is_none());
+            pane.update(cx, |pane, cx| {
+                pane.poll(window, cx);
+                assert_eq!(pane.title, "Saved answer");
+                pane.focus(window, cx);
+            });
+            assert_eq!(runtime.is_visible(id), Some(false));
+            window.draw(cx).clear(cx);
+            window.press("enter", cx);
+            window.draw(cx).clear(cx);
+            assert!(window.find("artifact-surface").visible());
+            assert_eq!(runtime.is_visible(id), Some(true));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

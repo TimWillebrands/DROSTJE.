@@ -856,6 +856,85 @@ fn real_indexeddb_is_deleted_when_the_last_surface_on_its_origin_closes(browser:
 
 #[test]
 #[ignore = "requires a working native Servo renderer and desktop graphics session"]
+fn opening_more_than_sixteen_pages_preserves_live_documents() {
+    let browser = Browser::start();
+    let url = url::Url::from_file_path(browser.directory.join("index.html"))
+        .unwrap()
+        .to_string();
+    let open = || {
+        let id = BrowserId::new_v4();
+        browser.runtime.open(id, url.clone());
+        browser.until("page loaded", || {
+            let page = browser.snapshot(id);
+            page.title == "Servo smoke" && !page.loading
+        });
+        id
+    };
+    let first = open();
+    browser.evaluate(first, "document.querySelector('input').value = 'unsent'");
+    browser.runtime.set_visible(first, false);
+    for _ in 1..16 {
+        browser.runtime.set_visible(open(), false);
+    }
+
+    let artifact = BrowserId::new_v4();
+    browser
+        .runtime
+        .open_artifact(artifact, url.clone(), String::new());
+    browser.until("seventeenth page rendered", || {
+        browser.snapshot(artifact).frame.is_some()
+    });
+    assert_eq!(browser.evaluate(artifact, "document.title"), "Servo smoke");
+
+    for batched in [false, true] {
+        let id = BrowserId::new_v4();
+        if batched {
+            browser.runtime.restore(id, url.clone(), None);
+            let invalid = BrowserCommand::Navigate {
+                url: "invalid".into(),
+            };
+            let request = browser.runtime.dispatch(id, vec![invalid]).unwrap();
+            browser.until("invalid navigation rejected", || {
+                browser.runtime.evaluation(&request).is_some_and(|result| {
+                    assert!(result.unwrap_err().contains("Invalid browser URL"));
+                    true
+                })
+            });
+        } else {
+            browser.runtime.open(id, "invalid".into());
+        }
+        browser.until("invalid URL reported", || {
+            let page = browser.runtime.snapshot(id).unwrap();
+            page.url == "invalid" && page.error.is_some() && !page.loading
+        });
+        let navigate = BrowserCommand::Navigate { url: url.clone() };
+        if batched {
+            let request = browser.runtime.dispatch(id, vec![navigate]).unwrap();
+            browser.until("navigation delivered", || {
+                browser.runtime.evaluation(&request).is_some_and(|result| {
+                    assert_eq!(result.unwrap()["delivered"], 1);
+                    true
+                })
+            });
+        } else {
+            browser.runtime.command(id, navigate);
+        }
+        browser.until("invalid page recovered", || {
+            browser.runtime.snapshot(id).is_some_and(|page| {
+                page.title == "Servo smoke" && page.error.is_none() && !page.loading
+            })
+        });
+        browser.runtime.close(id);
+    }
+    browser.runtime.set_visible(first, true);
+    assert_eq!(
+        browser.evaluate(first, "document.querySelector('input').value"),
+        "unsent"
+    );
+}
+
+#[test]
+#[ignore = "requires a working native Servo renderer and desktop graphics session"]
 fn real_has_selector_lists_apply() {
     let browser = Browser::start();
     std::fs::write(

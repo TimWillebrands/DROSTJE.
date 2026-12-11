@@ -4,6 +4,7 @@ use crate::{
     browser_tools::{
         ArtifactPlacement, BrowserAutomation, BrowserToolOperation, BrowserToolRequest,
     },
+    ui::browser::RestoredArtifact,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -59,24 +60,19 @@ impl Browsers {
         single_dock(&mut records);
         for record in &records {
             let pane = cx.new(|cx| {
-                if record.artifact.is_some() {
-                    let mut pane = BrowserPane::artifact(
-                        record.id,
-                        record.url.clone(),
-                        record.title.clone(),
-                        theme.clone(),
-                        runtime.clone(),
-                        window,
-                        cx,
-                    );
-                    pane.set_docked(record.placement == ArtifactPlacement::Composer, cx);
-                    if record.answered {
-                        pane.complete(cx);
-                    }
-                    pane
-                } else {
-                    BrowserPane::new(record.id, record.url.clone(), runtime.clone(), window, cx)
-                }
+                BrowserPane::restore(
+                    record.id,
+                    record.url.clone(),
+                    record.title.clone(),
+                    record.artifact.as_ref().map(|_| RestoredArtifact {
+                        theme: theme.clone(),
+                        docked: record.placement == ArtifactPlacement::Composer,
+                        answered: record.answered,
+                    }),
+                    runtime.clone(),
+                    window,
+                    cx,
+                )
             });
             if record.thread.is_none() && record.artifact.is_none() {
                 let panel = cx.new(|cx| {
@@ -109,7 +105,9 @@ impl Browsers {
                 }
                 _ => "about:blank".into(),
             };
-            let pane = cx.new(|cx| BrowserPane::new(id, url, engine.clone(), window, cx));
+            let pane = cx.new(|cx| {
+                BrowserPane::restore(id, url, "Browser".into(), None, engine.clone(), window, cx)
+            });
             let panel = cx.new(|cx| {
                 let mut panel = WorkspacePanel::new(
                     PanelKind::Browser(id),
@@ -449,9 +447,7 @@ impl Workspace {
             && let Some(pane) = self.sidebar_browser(thread)
         {
             let id = pane.read(cx).id;
-            self.browsers
-                .runtime
-                .command(id, BrowserCommand::Navigate { url });
+            pane.update(cx, |pane, _| pane.send(BrowserCommand::Navigate { url }));
             self.show_sidebar_tab(thread, SidebarTab::Browser, window, cx);
             return id;
         }
@@ -800,6 +796,9 @@ impl Workspace {
                 Ok(json!({"closed":id}))
             }
             BrowserToolOperation::Runtime { id, operation } => {
+                if let Some(pane) = self.browsers.panes.get(&id) {
+                    pane.update(cx, |pane, _| pane.wake_poll());
+                }
                 let runtime = self.browsers.runtime.clone();
                 smol::spawn(async move {
                     let _ = reply.send(operation.execute(runtime, id).await);

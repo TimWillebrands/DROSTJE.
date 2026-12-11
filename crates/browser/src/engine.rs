@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     rc::Rc,
     sync::{Arc, atomic::Ordering},
     thread,
@@ -35,7 +35,6 @@ mod closing;
 mod demand;
 mod profile;
 
-const MAX_WEBVIEWS: usize = 16;
 const CONTENT_MEASUREMENT_INTERVAL: Duration = Duration::from_millis(250);
 
 const CONTENT_HEIGHT_SCRIPT: &str = r#"(() => {
@@ -130,6 +129,20 @@ impl Output {
         if let Err(error) = result {
             fail(&self.0, error.to_string());
         }
+    }
+
+    fn failed_open(&self, id: Uuid, url: String, error: &str) {
+        self.send(
+            Event::State {
+                id,
+                state: PageState {
+                    url,
+                    error: Some(error.to_owned()),
+                    ..PageState::default()
+                },
+            },
+            vec![],
+        );
     }
 }
 
@@ -888,6 +901,29 @@ impl Page {
     }
 }
 
+fn navigate(
+    pages: &mut HashMap<Uuid, Page>,
+    servo: &Servo,
+    output: &Arc<Output>,
+    id: Uuid,
+    url: String,
+) -> Result<(), String> {
+    match pages.entry(id) {
+        Entry::Occupied(mut entry) => {
+            let page = entry.get_mut();
+            page.command(BrowserCommand::Navigate { url })
+                .inspect_err(|error| page.delegate.error(error.clone()))
+        }
+        Entry::Vacant(entry) => {
+            let page = parse_url(&url)
+                .and_then(|url| Page::new(servo, output.clone(), id, url))
+                .inspect_err(|error| output.failed_open(id, url, error))?;
+            entry.insert(page);
+            Ok(())
+        }
+    }
+}
+
 fn validate_command(command: &BrowserCommand) -> Result<(), String> {
     let point = |x: f32, y: f32| {
         if x.is_finite() && y.is_finite() {
@@ -937,19 +973,33 @@ fn validate_command(command: &BrowserCommand) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug)]
+struct BatchFailure {
+    reason: String,
+    rejected_navigation: Option<String>,
+}
+
 fn deliver_commands(
     commands: Vec<BrowserCommand>,
     mut deliver: impl FnMut(BrowserCommand) -> Result<(), String>,
-) -> Result<Value, String> {
-    for command in &commands {
-        validate_command(command)?;
+) -> Result<Value, BatchFailure> {
+    if let Err(reason) = commands.iter().try_for_each(validate_command) {
+        let rejected_navigation = match commands.into_iter().next() {
+            Some(BrowserCommand::Navigate { url }) => Some(url),
+            _ => None,
+        };
+        return Err(BatchFailure {
+            reason,
+            rejected_navigation,
+        });
     }
     let count = commands.len();
     for (index, command) in commands.into_iter().enumerate() {
-        deliver(command).map_err(|error| {
-            format!(
+        deliver(command).map_err(|error| BatchFailure {
+            reason: format!(
                 "Browser batch failed after {index} of {count} commands were delivered: {error}"
-            )
+            ),
+            rejected_navigation: None,
         })?;
     }
     Ok(serde_json::json!({"status": "delivered", "delivered": count}))
@@ -1110,70 +1160,30 @@ pub(super) fn run(shared: &Arc<Shared>) -> Result<(), String> {
                 }
             }
             match request {
-                Request::Open { id, url } => {
-                    if let Some(page) = pages.get_mut(&id) {
-                        if let Err(error) = page.command(BrowserCommand::Navigate { url }) {
-                            page.delegate.error(error);
-                        }
-                        continue;
-                    }
-                    let result = if pages.len() >= MAX_WEBVIEWS {
-                        Err(format!(
-                            "At most {MAX_WEBVIEWS} Servo pages can be open at once; close another browser first"
-                        ))
-                    } else {
-                        parse_url(&url).and_then(|url| Page::new(&servo, output.clone(), id, url))
-                    };
-                    match result {
-                        Ok(page) => {
-                            pages.insert(id, page);
-                        }
-                        Err(error) => output.send(
-                            Event::State {
-                                id,
-                                state: PageState {
-                                    url,
-                                    error: Some(error),
-                                    ..PageState::default()
-                                },
-                            },
-                            vec![],
-                        ),
-                    }
+                Request::Open { id, url }
+                | Request::Command {
+                    id,
+                    command: BrowserCommand::Navigate { url },
+                } => {
+                    let _ = navigate(&mut pages, &servo, &output, id, url);
                 }
                 Request::Command { id, command } => {
                     if let Some(page) = pages.get_mut(&id) {
                         if let Err(error) = page.command(command) {
                             page.delegate.error(error);
                         }
-                    } else {
-                        match command {
-                            BrowserCommand::Navigate { url } => {
-                                let result = if pages.len() >= MAX_WEBVIEWS {
-                                    Err("Close another browser before opening this page".into())
-                                } else {
-                                    parse_url(&url).and_then(|url| Page::new(&servo, output.clone(), id, url))
-                                };
-                                match result {
-                                    Ok(page) => { pages.insert(id, page); }
-                                    Err(error) => output.send(Event::State { id, state: PageState { url, error: Some(error), ..PageState::default() } }, vec![]),
-                                }
-                            }
-                            BrowserCommand::Evaluate { request_id, .. } => output.send(Event::Evaluation { id, request_id, result: Err("Browser page is not available; navigate to a valid URL first".into()) }, vec![]),
-                            BrowserCommand::Back
-                            | BrowserCommand::Forward
-                            | BrowserCommand::Reload
-                            | BrowserCommand::Resize { .. }
-                            | BrowserCommand::SetContentSizing { .. }
-                            | BrowserCommand::Pointer { .. }
-                            | BrowserCommand::Move { .. }
-                            | BrowserCommand::Scroll { .. }
-                            | BrowserCommand::Key { .. }
-                            | BrowserCommand::Text { .. }
-                            | BrowserCommand::Focus { .. }
-                            | BrowserCommand::Receipt { .. }
-                            | BrowserCommand::ArtifactTheme { .. } => {}
-                        }
+                    } else if let BrowserCommand::Evaluate { request_id, .. } = command {
+                        output.send(
+                            Event::Evaluation {
+                                id,
+                                request_id,
+                                result: Err(
+                                    "Browser page is not available; navigate to a valid URL first"
+                                        .into(),
+                                ),
+                            },
+                            vec![],
+                        );
                     }
                 }
                 Request::Capture { id, request_id } => match pages.get_mut(&id) {
@@ -1206,21 +1216,20 @@ pub(super) fn run(shared: &Arc<Shared>) -> Result<(), String> {
                         Err("Browser document changed before input delivery; observe the page again".into())
                     } else {
                         deliver_commands(commands, |command| {
-                            if let Some(page) = pages.get_mut(&id) {
-                                return page.command(command);
+                            if let BrowserCommand::Navigate { url } = command {
+                                navigate(&mut pages, &servo, &output, id, url)
+                            } else {
+                                pages.get_mut(&id)
+                                    .ok_or("Browser page is not available; navigate to a valid URL first")?
+                                    .command(command)
                             }
-                            let BrowserCommand::Navigate { url } = command else {
-                                return Err(
-                                    "Browser page is not available; navigate to a valid URL first"
-                                        .into(),
-                                );
-                            };
-                            if pages.len() >= MAX_WEBVIEWS {
-                                return Err("Close another browser before opening this page".into());
+                        }).map_err(|failure| {
+                            if let Some(url) = failure.rejected_navigation
+                                && !pages.contains_key(&id)
+                            {
+                                output.failed_open(id, url, &failure.reason);
                             }
-                            let page = Page::new(&servo, output.clone(), id, parse_url(&url)?)?;
-                            pages.insert(id, page);
-                            Ok(())
+                            failure.reason
                         })
                     };
                     output.send(
@@ -1321,8 +1330,8 @@ mod tests {
             }
         })
         .unwrap_err();
-        assert!(error.contains("after 1 of 2"));
-        assert!(error.contains("surface unavailable"));
+        assert!(error.reason.contains("after 1 of 2"));
+        assert!(error.reason.contains("surface unavailable"));
     }
 
     #[test]
