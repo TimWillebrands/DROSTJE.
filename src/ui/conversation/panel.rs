@@ -1,5 +1,5 @@
 use super::{
-    cootje::{Cootje, RAIN_SETTING, Rain, ThreadBackdrop},
+    cootje::{RAIN_SETTING, Rain, ThreadBackdrop},
     disclosure::{disclosure, is_expanded},
     images::{ThumbnailLayout, image_thumbnail},
     queue::{queued_messages, queued_messages_height},
@@ -20,7 +20,7 @@ use crate::{
 use gpui_kit::{
     assets::IconName as Lucide,
     component::{
-        ActiveTheme, Disableable, IconName, Sizable,
+        ActiveTheme, Disableable, ElementExt, IconName, Sizable,
         alert::Alert,
         button::{Button, ButtonVariants},
         collapsible::Collapsible,
@@ -189,25 +189,28 @@ fn render_content(
             ));
         }
         statuses = session.statuses.values().cloned().collect();
-        history =
-            history.child(
-                div()
-                    .debug_selector(|| "conversation-transcript-area".into())
-                    .relative()
-                    .flex_1()
-                    .min_h(rems(4.))
-                    .min_w_0()
-                    .child(div().absolute().size_full().overflow_hidden().child(
-                        ThreadBackdrop((!started).then(|| {
-                            Rain::from_setting(state.snapshot.settings.get(RAIN_SETTING))
-                        })),
-                    ))
-                    .child(
-                        transcript
-                            .clone()
-                            .cached(StyleRefinement::default().absolute().size_full()),
-                    ),
-            );
+        history = history.child(
+            div()
+                .debug_selector(|| "conversation-transcript-area".into())
+                .relative()
+                .flex_1()
+                .min_h(rems(4.))
+                .min_w_0()
+                .child(div().absolute().size_full().overflow_hidden().child(
+                    ThreadBackdrop {
+                        rain:
+                            (!started).then(|| {
+                                Rain::from_setting(state.snapshot.settings.get(RAIN_SETTING))
+                            }),
+                        perch: transcript.read(cx).mascot.clone(),
+                    },
+                ))
+                .child(
+                    transcript
+                        .clone()
+                        .cached(StyleRefinement::default().absolute().size_full()),
+                ),
+        );
         if state.is_untouched(thread) && state.switch_harness_reason_for(id).is_none() {
             let switch = owner.clone();
             history = history.child(inset(
@@ -793,16 +796,6 @@ fn render_content(
         .gap_y_1()
         .px_2()
         .py_1()
-        .when(started, |row| {
-            row.relative().pl(rems(3.)).min_h(rems(2.5)).child(
-                div()
-                    .absolute()
-                    .left_1()
-                    .bottom(rems(-0.2))
-                    .size(rems(2.5))
-                    .child(Cootje::perched()),
-            )
-        })
         .child(leading)
         .child(trailing);
     let preferred_height =
@@ -811,6 +804,11 @@ fn render_content(
         } else {
             9.
         } + queued_messages_height(thread, owner, cx);
+    let mascot = transcript.read(cx).mascot.clone();
+    let history = history
+        .relative()
+        .when(started, |pane| pane.child(mascot.element()))
+        .on_prepaint(move |bounds, _, _| mascot.measure_history(bounds));
     frame(
         layout,
         root,

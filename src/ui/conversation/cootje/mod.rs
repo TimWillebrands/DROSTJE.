@@ -15,7 +15,7 @@ use gpui_kit::{component::ActiveTheme, *};
 use poses::{CYCLE_TICKS, Poses, STEPS, Shot};
 use scene::{Ink, Plate, Polarity, Stage};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
@@ -213,6 +213,8 @@ struct GlyphGrid {
 }
 
 struct RainFrame {
+    bounds: Bounds<Pixels>,
+    pose: Pose,
     grid: GlyphGrid,
     tick: u64,
     tuning: Rain,
@@ -274,6 +276,12 @@ fn paint(
     ) = (&look.falling, moment)
     {
         falling.read(cx).replace(Some(RainFrame {
+            bounds,
+            pose: match shot {
+                Shot::Hold(pose) | Shot::Appear { pose, .. } | Shot::Morph { from: pose, .. } => {
+                    pose
+                }
+            },
             grid,
             tick,
             tuning,
@@ -320,15 +328,77 @@ fn backdrop(look: Look, poses: Arc<Poses>, moment: Moment) -> impl IntoElement {
     .size_full()
 }
 
+#[derive(Clone, Copy)]
+struct Descent {
+    started: Instant,
+    backdrop: Bounds<Pixels>,
+    pose: Pose,
+}
+
+#[derive(Default)]
+pub(super) struct DividerMascot {
+    history: Cell<Bounds<Pixels>>,
+    descent: Cell<Option<Descent>>,
+}
+
+impl DividerMascot {
+    pub(super) fn measure_history(&self, bounds: Bounds<Pixels>) {
+        self.history.set(bounds);
+    }
+
+    pub(super) fn element(self: &Rc<Self>) -> impl IntoElement {
+        DividerPerch(self.clone())
+    }
+}
+
 #[derive(IntoElement)]
-pub(super) struct ThreadBackdrop(pub(super) Option<Rain>);
+struct DividerPerch(Rc<DividerMascot>);
+
+impl RenderOnce for DividerPerch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let rem = window.rem_size();
+        let perch = rem * 4.5;
+        let mut side = perch;
+        let mut left = rem * 0.5;
+        let mut bottom = px(0.);
+        let mut text_rems = 0.16;
+        let mut pose = Pose::Scribe;
+        if let Some(descent) = self.0.descent.get() {
+            pose = descent.pose;
+            let t = (descent.started.elapsed().as_secs_f32() / 0.42).min(1.);
+            if t < 1. && !cx.reduce_motion() && window.is_window_active() {
+                let remaining = 1. - t * t * (3. - 2. * t);
+                let source = descent.backdrop;
+                let start_side = source.size.width.min(source.size.height);
+                let history = self.0.history.get();
+                side += (start_side - side) * remaining;
+                left += (source.center().x - history.left() - start_side * 0.5 - left) * remaining;
+                bottom += (history.bottom() - source.center().y - start_side * 0.5) * remaining;
+                text_rems += (TEXT_REMS.min(start_side / rem / 24.) - text_rems) * remaining;
+            }
+        }
+        div()
+            .absolute()
+            .left(left)
+            .bottom(bottom)
+            .size(side)
+            .child(Cootje::perched(pose, text_rems))
+    }
+}
+
+#[derive(IntoElement)]
+pub(super) struct ThreadBackdrop {
+    pub(super) rain: Option<Rain>,
+    pub(super) perch: Rc<DividerMascot>,
+}
 
 impl RenderOnce for ThreadBackdrop {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let falling = window.use_keyed_state("conversation-falling-rain", cx, |_, _| {
             FallingRain::default()
         });
-        if let Some(tuning) = self.0 {
+        if let Some(tuning) = self.rain {
+            self.perch.descent.set(None);
             let mut mascot = Cootje::new(Pose::Scribe, tuning);
             if window.is_window_active() && !cx.reduce_motion() {
                 mascot.falling = Some(falling);
@@ -342,6 +412,15 @@ impl RenderOnce for ThreadBackdrop {
         }
         if falling.read(cx).borrow().is_none() {
             return Empty.into_any_element();
+        }
+        if self.perch.descent.get().is_none()
+            && let Some(frame) = falling.read(cx).borrow().as_ref()
+        {
+            self.perch.descent.set(Some(Descent {
+                started: Instant::now(),
+                backdrop: frame.bounds,
+                pose: frame.pose,
+            }));
         }
         div()
             .size_full()
@@ -389,6 +468,7 @@ pub(in crate::ui) struct Cootje {
     upper_share: Option<f32>,
     rain: Option<Rain>,
     falling: Option<Entity<FallingRain>>,
+    text_rems: f32,
 }
 
 impl Cootje {
@@ -398,15 +478,17 @@ impl Cootje {
             upper_share: None,
             rain: Some(rain),
             falling: None,
+            text_rems: TEXT_REMS,
         }
     }
 
-    pub(super) fn perched() -> Self {
+    fn perched(pose: Pose, text_rems: f32) -> Self {
         Self {
-            entrance: Pose::Scribe,
+            entrance: pose,
             upper_share: None,
             rain: None,
             falling: None,
+            text_rems,
         }
     }
 
@@ -427,12 +509,7 @@ impl RenderOnce for Cootje {
         face.features = FontFeatures::disable_ligatures();
         let look = Look {
             face,
-            size: window.rem_size()
-                * if self.rain.is_some() {
-                    TEXT_REMS
-                } else {
-                    0.095
-                },
+            size: window.rem_size() * self.text_rems,
             body: theme::signature(cx),
             pale: cx.theme().foreground,
             polarity,

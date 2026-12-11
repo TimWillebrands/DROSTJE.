@@ -146,15 +146,6 @@ async fn empty_workspace_actions_stay_compact(cx: &mut TestAppContext) {
     })
     .unwrap();
     let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
-    let mascot = visual
-        .debug_bounds("cootje")
-        .expect("the mascot stays after submission");
-    let composer = visual
-        .debug_bounds("composer-content")
-        .expect("the composer renders");
-    assert!(composer.contains(&mascot.center()));
-    assert!(mascot.size.height <= px(50.) && mascot.center().y > composer.center().y);
-    assert!(mascot.center().x < composer.center().x);
     let runoff = visual
         .debug_bounds("cootje-runoff")
         .expect("the transcript keeps its falling rain");
@@ -162,6 +153,25 @@ async fn empty_workspace_actions_stay_compact(cx: &mut TestAppContext) {
         Some(runoff),
         visual.debug_bounds("conversation-transcript-area")
     );
+    let launch = visual
+        .debug_bounds("cootje")
+        .expect("the mascot starts its descent");
+    smol::Timer::after(Duration::from_millis(650)).await;
+    settle_frames(cx, &fixture);
+    cx.update_window(fixture.window.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let mascot = visual.debug_bounds("cootje").expect("the mascot lands");
+    let prompt = visual.debug_bounds("composer-row").unwrap();
+    assert!(launch.size.height > mascot.size.height && launch.center().y < mascot.center().y);
+    assert!(
+        mascot.top() < prompt.top() && (mascot.bottom() - prompt.top()).abs() < px(3.),
+        "mascot {mascot:?} must sit on the history/prompt divider {prompt:?}"
+    );
+    assert!(mascot.center().x < prompt.center().x);
     cx.simulate_keystrokes(fixture.window.into(), commands::CLOSE_THREAD_KEY);
     until(
         cx,

@@ -49,6 +49,7 @@ pub(in crate::ui) struct TranscriptView {
     artifact_rows: Memo<(uuid::Uuid, u64), Vec<usize>>,
     pub(super) dock: DockCache,
     pub(super) images: Entity<RetainAllImageCache>,
+    pub(super) mascot: Rc<super::cootje::DividerMascot>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -128,6 +129,7 @@ impl TranscriptView {
             artifact_rows: Memo::default(),
             dock: DockCache::default(),
             images: thumbnail_cache(cx),
+            mascot: Rc::default(),
             _subscriptions: subscriptions,
         }
     }
