@@ -1,7 +1,7 @@
 [
   {
     "name": "show_artifact",
-    "description": "Your only channel for user-facing replies. Send HTML for everything from a sentence to an interactive workspace. The page is the answer. End without repeating it in text.\n- Create with html (a fragment or full document) OR path (existing HTML file), plus optional title and placement. Returns browser id. Scripts and network access run unsandboxed.\n- Ask with placement=composer and e.g. <form data-drostje=answer><input name=topic required><button>Send</button></form>. For custom interactions use drostje.send(type,data). End the turn when waiting for input. Never poll, submit for the user or collect secrets or permissions.\n- Update with only id and data. Preserves the live page. Sets text on elements like <output data-drostje-text=result> for matching keys and fires drostje:update on window with the object as event.detail. Returns updated browser ID and count of text bindings, not confirmation of user action.\n- complete_artifact(id) collapses a finished question.",
+    "description": "Show HTML for visualisations, formatted reports, comparisons, questionnaires and interactive tools. Use plain text for short messages and simple questions. When this page is the answer, call directly and end the turn without announcing or recapping it.\n- Create with html (a fragment or full document) OR path (existing HTML file), plus optional title and placement. Returns browser id. Scripts and network access run unsandboxed.\n- Ask with placement=composer and e.g. <form data-drostje=answer><input name=topic required><button>Send</button></form>. For custom interactions use drostje.send(type,data). End the turn when waiting for input. Never poll, submit for the user or collect secrets or permissions.\n- Update with only id and data. Preserves the live page. Sets text on elements like <output data-drostje-text=result> for matching keys and fires drostje:update on window with the object as event.detail. Returns updated browser ID and count of text bindings, not confirmation of user action.\n- complete_artifact(id) collapses a finished question.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -153,7 +153,7 @@
 
   {
     "name": "complete_artifact",
-    "description": "Mark an artifact Answered once all required answers are clear.\n- Requires the browser ID from show_artifact. Collapses the page, moves it out of the composer dock and restores composer focus; the live page remains reopenable.\n- Missing, unclear or contradictory answers: keep it open; use show_artifact to update the page so the user can correct and resend. Keep final results visible in a separate Conversation page.",
+    "description": "Mark an artifact Answered once all required answers are clear.\n- Requires the browser ID from show_artifact. Collapses the page, moves it out of the composer dock and restores composer focus; the live page remains reopenable.\n- Missing, unclear or contradictory answers: keep it open; use show_artifact to update the page so the user can correct and resend. Keep final results outside the collapsed page. Use plain text for short replies.",
     "inputSchema": {
       "type": "object",
       "properties": {

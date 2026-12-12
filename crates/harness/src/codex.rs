@@ -159,6 +159,7 @@ enum Answerable {
     Approval { extra: Vec<(String, Value)> },
     Permissions { requested: Value },
     Elicitation,
+    ArtifactApproval,
 }
 
 #[derive(Debug)]
@@ -1523,6 +1524,25 @@ impl Actor {
                     Answerable::Elicitation,
                 ))
             }
+            "mcpServer/elicitation/request" if is_artifact_approval(params) => {
+                let meta = &params["_meta"];
+                let tool = &meta["tool_name"];
+                let args = &meta["tool_params"];
+                Some((
+                    UserRequest {
+                        id: ui.clone(),
+                        kind: UserRequestKind::Confirm,
+                        title: format!("Allow DROSTJE. to run {tool} once?"),
+                        text: format!(
+                            "Artifact pages can run scripts and make network requests.\n{args}"
+                        ),
+                        options: Vec::new(),
+                        placeholder: None,
+                        deadline: None,
+                    },
+                    Answerable::ArtifactApproval,
+                ))
+            }
             "mcpServer/elicitation/request" => {
                 self.notice(
                     "warning",
@@ -2085,6 +2105,19 @@ fn option(value: &str, description: Option<&str>) -> UserOption {
     }
 }
 
+fn is_artifact_approval(params: &Value) -> bool {
+    let meta = &params["_meta"];
+    params["serverName"] == "drostje"
+        && params["mode"] == "form"
+        && meta["codex_approval_kind"] == "mcp_tool_call"
+        && matches!(
+            meta["tool_name"].as_str(),
+            Some("show_artifact" | "complete_artifact")
+        )
+        && meta["tool_params"].is_object()
+        && params["requestedSchema"] == json!({"type":"object","properties":{}})
+}
+
 fn command_approval(ui: &str, params: &Value) -> (UserRequest, Answerable) {
     let mut extra = Vec::new();
     let mut options = vec![
@@ -2270,6 +2303,15 @@ fn answer_request(pending: &ServerRequest, answer: &UserAnswer) -> Answer {
                 }
                 UserAnswer::Value(_) => Answer::Invalid,
             }
+        }
+        Answerable::ArtifactApproval => {
+            let (action, content) = match answer {
+                UserAnswer::Confirmed(true) => ("accept", json!({})),
+                UserAnswer::Confirmed(false) => ("decline", Value::Null),
+                UserAnswer::Cancelled { .. } => ("cancel", Value::Null),
+                UserAnswer::Value(_) | UserAnswer::PermissionAuto => return Answer::Invalid,
+            };
+            Answer::Reply(json!({"action":action,"content":content,"_meta":null}))
         }
         Answerable::Elicitation => {
             let action = match answer {
@@ -2464,6 +2506,42 @@ mod tests {
     }
 
     #[test]
+    fn only_a_one_time_confirmation_accepts_an_artifact_tool_call() {
+        let mut params = json!({
+            "serverName":"drostje","mode":"form","requestedSchema":{"type":"object","properties":{}},
+            "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"complete_artifact","tool_params":{"id":"a"}}
+        });
+        assert!(is_artifact_approval(&params));
+        params["serverName"] = json!("other");
+        assert!(!is_artifact_approval(&params));
+        params["serverName"] = json!("drostje");
+        params["_meta"]["tool_name"] = json!("browser");
+        assert!(!is_artifact_approval(&params));
+        params["_meta"]["tool_name"] = json!("show_artifact");
+        params["_meta"]["codex_approval_kind"] = Value::Null;
+        assert!(!is_artifact_approval(&params));
+
+        let pending = ServerRequest {
+            rpc: json!(8),
+            kind: UserRequestKind::Confirm,
+            answerable: Answerable::ArtifactApproval,
+        };
+        for answer in [
+            UserAnswer::PermissionAuto,
+            UserAnswer::Value(ALLOW_SESSION.into()),
+        ] {
+            assert!(matches!(answer_request(&pending, &answer), Answer::Invalid));
+        }
+        for (answer, action) in [
+            (UserAnswer::Confirmed(false), "decline"),
+            (UserAnswer::Cancelled { timed_out: false }, "cancel"),
+        ] {
+            assert!(matches!(answer_request(&pending, &answer), Answer::Reply(v)
+                if v == json!({"action":action,"content":null,"_meta":null})));
+        }
+    }
+
+    #[test]
     fn approvals_offer_session_and_policy_choices_and_decline_on_dismiss() {
         let (request, answerable) = command_approval(
             "codex-7",
@@ -2595,6 +2673,10 @@ while IFS= read -r line; do
       printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","delta":"lo"}}'
       printf '%s\n' '{"id":"question-1","method":"item/tool/requestUserInput","params":{"questions":[{"id":"q1","question":"Which crate?"}]}}' ;;
     *'"id":"question-1"'*)
+      printf '%s\n' '{"id":"form","method":"mcpServer/elicitation/request","params":{"serverName":"drostje","mode":"form","requestedSchema":{"type":"object","properties":{"answer":{"type":"string"}}},"_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"show_artifact","tool_params":{}}}}' ;;
+    *'"id":"form"'*)
+      printf '%s\n' '{"id":"page","method":"mcpServer/elicitation/request","params":{"serverName":"drostje","mode":"form","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"show_artifact","tool_params":{"html":"<p>Port comparison</p>"}}}}' ;;
+    *'"id":"page"'*)
       printf '%s\n' '{"id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"cmd-1","command":"cargo check","cwd":"/repo","proposedExecpolicyAmendment":["cargo","check"]}}' ;;
     *'"id":"approval-1","result":{"decision":{"acceptWithExecpolicyAmendment"'*)
       printf '%s\n' '{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"commandExecution","id":"cmd-1","command":"cargo check","cwd":"/repo","status":"completed","aggregatedOutput":"ok","exitCode":0}}}'
@@ -2725,11 +2807,35 @@ done
         })?;
         let events = fake.until(|event| matches!(event, ConversationEvent::UserRequest(_)))?;
         assert!(events.iter().any(|e| matches!(e, ConversationEvent::SubmissionAccepted { request_id: id } if *id == request_id)));
+        let ConversationEvent::UserRequest(page) = events.last().expect("page approval") else {
+            unreachable!()
+        };
+        assert_eq!(page.kind, UserRequestKind::Confirm);
+        assert!(page.title.contains("show_artifact"));
+        assert!(page.text.contains("<p>Port comparison</p>"));
+        fake.send(ConversationCommand::Respond {
+            request_id: page.id.clone(),
+            answer: UserAnswer::Confirmed(true),
+        })?;
+        let events = fake.until(|event| matches!(event, ConversationEvent::UserRequest(_)))?;
         let ConversationEvent::UserRequest(request) = events.last().expect("request") else {
             unreachable!()
         };
         assert_eq!(request.kind, UserRequestKind::Permission);
         let start = fake.input()?;
+        let response = |id: &str| {
+            start
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|reply| reply["id"] == id)
+                .unwrap()["result"]
+                .clone()
+        };
+        assert_eq!(response("form")["action"], "decline");
+        assert_eq!(
+            response("page"),
+            json!({"action":"accept","content":{},"_meta":null})
+        );
         let refusal = start
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())

@@ -4,13 +4,13 @@ The kit is injected before page scripts. Use ordinary HTML, CSS and JavaScript. 
 
 ## Ways to reply with show_artifact
 
-Short answer with optional depth
+Use plain text for a shortcut like “Press Cmd-Escape.” Use a page for a keyboard reference.
 
 ```json
-{"html":"<p>Press <kbd>Cmd-Escape</kbd> to focus the page header.</p><details><summary>Keyboard navigation</summary>Tab and Shift-Tab move between controls.</details>"}
+{"title":"Keyboard reference","html":"<table><thead><tr><th>Shortcut</th><th>Action</th></tr></thead><tbody><tr><td><kbd>Cmd-Escape</kbd></td><td>Focus the page header</td></tr><tr><td><kbd>Tab</kbd> / <kbd>Shift-Tab</kbd></td><td>Move between controls</td></tr></tbody></table>"}
 ```
 
-Progress in place. Keep the returned id and send only changed data as work advances.
+Live verification report. Keep the returned id and send only changed data as work advances.
 
 ```json
 {"title":"Verification","html":"<output data-drostje-text=stage>Checking the workspace</output>"}

@@ -22,11 +22,12 @@ test("session start deactivates only the native ask tool", () => {
   assert.deepEqual(f.active(), ["read", "bash", "show_artifact"], "idempotent");
 });
 
-test("a call that still reaches ask is refused toward artifacts", () => {
+test("a native ask redirects simple questions to text and structured input to the composer", () => {
   const f = fixture(["read"]);
   const [refused] = f.emit("tool_call", { toolName: ASK_TOOL, input: { questions: [] } });
   assert.deepEqual(refused, { block: true, reason: ASK_GUIDANCE });
-  assert.match(ASK_GUIDANCE, /show_artifact/);
+  assert.match(ASK_GUIDANCE, /plain text/);
+  assert.match(ASK_GUIDANCE, /show_artifact with placement="composer"/);
   const [allowed] = f.emit("tool_call", { toolName: "read", input: {} });
   assert.equal(allowed, undefined);
 });

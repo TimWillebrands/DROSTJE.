@@ -896,9 +896,13 @@ mod macos {
             let title = shown["title"].as_str().unwrap_or_default();
             tested.push(title.to_owned());
             match title {
-                "" => assert_eq!(
-                    browser(cx, "evaluate", "document.querySelector('kbd').textContent"),
-                    "Cmd-Escape"
+                "Keyboard reference" => assert_eq!(
+                    browser(
+                        cx,
+                        "evaluate",
+                        "Array.from(document.querySelectorAll('tbody tr'), row => row.cells[0].textContent)"
+                    ),
+                    json!(["Cmd-Escape", "Tab / Shift-Tab"])
                 ),
                 "Verification" => {
                     let result = tool(
@@ -981,7 +985,10 @@ mod macos {
                 json!({"action":"close","id":id}),
             );
         }
-        assert_eq!(tested, ["", "Verification", "Type size", "Scope"]);
+        assert_eq!(
+            tested,
+            ["Keyboard reference", "Verification", "Type size", "Scope"]
+        );
     }
 
     fn assert_inline_artifact(

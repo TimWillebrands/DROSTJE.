@@ -1,5 +1,5 @@
 export const ASK_TOOL = "ask";
-export const ASK_GUIDANCE = 'Use show_artifact with placement="composer" and html containing a <form data-drostje="answer"> or data-drostje-send buttons. End the turn for artifact events. Never collect secrets or permissions this way.';
+export const ASK_GUIDANCE = 'Ask a simple question in plain text. For structured input use show_artifact with placement="composer" and html containing a <form data-drostje="answer"> or data-drostje-send buttons. End the turn for artifact events. Never collect secrets or permissions this way.';
 
 export function registerArtifactQuestions(api) {
   if (typeof api.on !== "function") return;

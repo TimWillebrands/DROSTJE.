@@ -49,9 +49,9 @@ Een **Conversation** is een gesprek met een agent. Een **Thread** is zo’n Conv
 
 ### Interactieve pagina’s
 
-DROSTJE. geeft de agent de instructie om al zijn antwoorden, voortgang en vragen via HTML in de ingebouwde browser te tonen. Een kort antwoord kan uit één zin bestaan. Bij een keuze kun je bijvoorbeeld twee ontwerpen naast elkaar bekijken, een instelling uitproberen of wijzigingen per bestand beoordelen. De agent kan dezelfde pagina bijwerken terwijl je invoer blijft staan.
+DROSTJE. vraagt de agent om korte antwoorden, losse commando’s, voortgang en eenvoudige vragen als tekst te sturen. Voor visualisaties, opgemaakte rapporten, vergelijkingen en vragenlijsten kan de agent zelf een HTML-pagina maken in de ingebouwde browser. Bij een keuze kun je bijvoorbeeld twee ontwerpen naast elkaar bekijken, een instelling uitproberen of wijzigingen per bestand beoordelen. De agent kan dezelfde pagina bijwerken terwijl je invoer blijft staan.
 
-Een vraag verschijnt boven de composer. Met **Focus artifact above the prompt** in de command palette ga je er met het toetsenbord naartoe. Gebruik Tab en Shift-Tab om binnen de pagina te bewegen en Return om te kiezen. Met `Cmd-Escape` ga je terug naar de kop van de pagina. In een formulier met één verzendknop werkt ook `Cmd-Return`. Je antwoord gaat naar dezelfde Conversation en je Draft blijft staan. De agent kan de pagina daarna als **Answered** inklappen. Je kunt haar in het gesprek weer openen.
+Een pagina met vragen verschijnt boven de composer. Met **Focus artifact above the prompt** in de command palette ga je er met het toetsenbord naartoe. Gebruik Tab en Shift-Tab om binnen de pagina te bewegen en Return om te kiezen. Met `Cmd-Escape` ga je terug naar de kop van de pagina. In een formulier met één verzendknop werkt ook `Cmd-Return`. Je antwoord gaat naar dezelfde Conversation en je Draft blijft staan. De agent kan de pagina daarna als **Answered** inklappen. Je kunt haar in het gesprek weer openen.
 
 Pagina’s kunnen scripts uitvoeren en het netwerk gebruiken. Vul er geen wachtwoorden of sleutels in. Bij een onduidelijke verzendstatus controleer je eerst het gesprek. Na herladen kunnen invoer en tussentijdse updates weg zijn.
 
