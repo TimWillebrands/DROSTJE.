@@ -156,17 +156,8 @@ struct Turn {
 
 #[derive(Debug)]
 enum Answerable {
-    Approval {
-        extra: Vec<(String, Value)>,
-    },
-    Permissions {
-        requested: Value,
-    },
-    Questions {
-        questions: Vec<Value>,
-        index: usize,
-        answers: Map<String, Value>,
-    },
+    Approval { extra: Vec<(String, Value)> },
+    Permissions { requested: Value },
     Elicitation,
 }
 
@@ -179,7 +170,6 @@ struct ServerRequest {
 
 enum Answer {
     Reply(Value),
-    Next(UserRequest),
     Invalid,
 }
 
@@ -740,7 +730,7 @@ impl Actor {
     }
 
     fn respond(&mut self, request_id: &str, answer: &UserAnswer) -> Result<()> {
-        let Some(mut pending) = self.requests.remove(request_id) else {
+        let Some(pending) = self.requests.remove(request_id) else {
             return Ok(());
         };
         if matches!(answer, UserAnswer::PermissionAuto)
@@ -754,28 +744,21 @@ impl Actor {
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in others {
-                if let Some(mut other) = self.requests.remove(&id)
+                if let Some(other) = self.requests.remove(&id)
                     && let Answer::Reply(result) =
-                        answer_request(&mut other, &UserAnswer::PermissionAuto)
+                        answer_request(&other, &UserAnswer::PermissionAuto)
                 {
                     self.reply(&other.rpc, result)?;
                     self.emit(ConversationEvent::UserRequestDismissed { request_id: id });
                 }
             }
         }
-        match answer_request(&mut pending, answer) {
+        match answer_request(&pending, answer) {
             Answer::Reply(result) => {
                 self.reply(&pending.rpc, result)?;
                 self.emit(ConversationEvent::UserRequestDismissed {
                     request_id: request_id.to_owned(),
                 });
-            }
-            Answer::Next(request) => {
-                self.emit(ConversationEvent::UserRequestDismissed {
-                    request_id: request_id.to_owned(),
-                });
-                self.requests.insert(request.id.clone(), pending);
-                self.emit(ConversationEvent::UserRequest(request));
             }
             Answer::Invalid => {
                 self.requests.insert(request_id.to_owned(), pending);
@@ -1503,21 +1486,8 @@ impl Actor {
             "item/fileChange/requestApproval" => Some(file_approval(&ui, params)),
             "item/permissions/requestApproval" => Some(permissions_approval(&ui, params)),
             "item/tool/requestUserInput" => {
-                let questions = params["questions"].as_array().cloned().unwrap_or_default();
-                if questions.is_empty() {
-                    self.reply(&rpc, json!({"answers":{}}))?;
-                    None
-                } else {
-                    let request = question_request(&ui, &questions, 0);
-                    Some((
-                        request,
-                        Answerable::Questions {
-                            questions,
-                            index: 0,
-                            answers: Map::new(),
-                        },
-                    ))
-                }
+                self.reply_error(&rpc, -32601, ASK_WITH_ARTIFACT)?;
+                None
             }
             "mcpServer/elicitation/request" if params["mode"] == "url" => {
                 let url = params["url"].as_str().unwrap_or_default().to_owned();
@@ -2266,54 +2236,8 @@ fn permissions_approval(ui: &str, params: &Value) -> (UserRequest, Answerable) {
     )
 }
 
-fn question_request(ui: &str, questions: &[Value], index: usize) -> UserRequest {
-    let question = &questions[index];
-    let options: Vec<UserOption> = question["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|choice| {
-            Some(UserOption {
-                value: choice["label"]
-                    .as_str()
-                    .filter(|label| !label.is_empty())?
-                    .into(),
-                description: choice["description"].as_str().map(str::to_owned),
-            })
-        })
-        .collect();
-    let kind = match (
-        options.is_empty(),
-        question["isOther"].as_bool().unwrap_or(false),
-    ) {
-        (true, _) => UserRequestKind::Input,
-        (false, true) => UserRequestKind::Question,
-        (false, false) => UserRequestKind::Select,
-    };
-    let mut title = question["header"]
-        .as_str()
-        .filter(|header| !header.is_empty())
-        .unwrap_or("Question")
-        .to_owned();
-    if questions.len() > 1 {
-        title = format!("{title} ({} of {})", index + 1, questions.len());
-    }
-    UserRequest {
-        id: format!("{ui}-{index}"),
-        kind,
-        title,
-        options,
-        text: question["question"].as_str().unwrap_or_default().into(),
-        placeholder: question["isSecret"]
-            .as_bool()
-            .unwrap_or(false)
-            .then(|| "Secret answer".into()),
-        deadline: None,
-    }
-}
-
-fn answer_request(pending: &mut ServerRequest, answer: &UserAnswer) -> Answer {
-    match &mut pending.answerable {
+fn answer_request(pending: &ServerRequest, answer: &UserAnswer) -> Answer {
+    match &pending.answerable {
         Answerable::Approval { extra } => {
             let decision = match answer {
                 UserAnswer::PermissionAuto | UserAnswer::Confirmed(true) => json!("accept"),
@@ -2357,31 +2281,6 @@ fn answer_request(pending: &mut ServerRequest, answer: &UserAnswer) -> Answer {
                 UserAnswer::Value(_) | UserAnswer::PermissionAuto => return Answer::Invalid,
             };
             Answer::Reply(json!({"action": action, "content": null, "_meta": null}))
-        }
-        Answerable::Questions {
-            questions,
-            index,
-            answers,
-        } => {
-            match answer {
-                UserAnswer::Value(value) => {
-                    let id = questions[*index]["id"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned();
-                    answers.insert(id, json!({"answers": [value]}));
-                }
-                UserAnswer::Cancelled { .. } => {
-                    return Answer::Reply(json!({"answers": answers.clone()}));
-                }
-                UserAnswer::Confirmed(_) | UserAnswer::PermissionAuto => return Answer::Invalid,
-            }
-            *index += 1;
-            if *index < questions.len() {
-                let ui = pending_ui(&pending.rpc);
-                return Answer::Next(question_request(&ui, questions, *index));
-            }
-            Answer::Reply(json!({"answers": answers.clone()}))
         }
     }
 }
@@ -2631,46 +2530,6 @@ mod tests {
     }
 
     #[test]
-    fn question_batches_are_asked_in_order_and_answered_together() {
-        let questions = vec![
-            json!({"id":"q1","header":"Scope","question":"Which crate?","isOther":true,"isSecret":false,
-                "options":[{"label":"core","description":"Core crate"}]}),
-            json!({"id":"q2","header":"Token","question":"API token?","isOther":false,"isSecret":true,"options":null}),
-        ];
-        let first = question_request("codex-9", &questions, 0);
-        assert_eq!(
-            (first.kind.clone(), first.title.as_str()),
-            (UserRequestKind::Question, "Scope (1 of 2)")
-        );
-        let mut pending = ServerRequest {
-            rpc: json!(9),
-            kind: first.kind.clone(),
-            answerable: Answerable::Questions {
-                questions,
-                index: 0,
-                answers: Map::new(),
-            },
-        };
-        let Answer::Next(second) =
-            answer_request(&mut pending, &UserAnswer::Value("my-crate".into()))
-        else {
-            panic!("expected the second question");
-        };
-        assert_eq!(second.id, "codex-9-1");
-        assert_eq!(second.kind, UserRequestKind::Input);
-        assert!(second.placeholder.is_some());
-        let Answer::Reply(reply) =
-            answer_request(&mut pending, &UserAnswer::Value("secret".into()))
-        else {
-            panic!("expected the batch answer");
-        };
-        assert_eq!(
-            reply,
-            json!({"answers":{"q1":{"answers":["my-crate"]},"q2":{"answers":["secret"]}}})
-        );
-    }
-
-    #[test]
     fn local_records_restore_user_images_and_peer_identity() -> Result<()> {
         let peer = PeerMessage {
             reply_to: None,
@@ -2734,6 +2593,8 @@ while IFS= read -r line; do
       printf '%s\n' '{"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"msg-1","text":""}}}'
       printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","delta":"Hel"}}'
       printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","delta":"lo"}}'
+      printf '%s\n' '{"id":"question-1","method":"item/tool/requestUserInput","params":{"questions":[{"id":"q1","question":"Which crate?"}]}}' ;;
+    *'"id":"question-1"'*)
       printf '%s\n' '{"id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"cmd-1","command":"cargo check","cwd":"/repo","proposedExecpolicyAmendment":["cargo","check"]}}' ;;
     *'"id":"approval-1","result":{"decision":{"acceptWithExecpolicyAmendment"'*)
       printf '%s\n' '{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"commandExecution","id":"cmd-1","command":"cargo check","cwd":"/repo","status":"completed","aggregatedOutput":"ok","exitCode":0}}}'
@@ -2869,6 +2730,19 @@ done
         };
         assert_eq!(request.kind, UserRequestKind::Permission);
         let start = fake.input()?;
+        let refusal = start
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|reply| reply["id"] == "question-1")
+            .context("Codex must receive a response for the native question")?;
+        assert_eq!(refusal["error"]["code"], -32601);
+        assert!(
+            refusal["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("show_artifact")
+        );
+        assert!(refusal.get("result").is_none());
         assert!(start.contains(r#""effort":"high""#), "{start}");
         assert!(start.contains(&format!(r#""clientUserMessageId":"{request_id}""#)));
         assert!(start.contains(r#""approvalPolicy":"on-request""#));

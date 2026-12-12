@@ -754,14 +754,36 @@ impl Workspace {
                     self.save_browsers(cx);
                     self.state
                         .update(cx, |_, cx| cx.emit(PresentationChange::Thread(thread)));
-                    Ok(
-                        json!({"id":id,"path":path,"title":title,"placement":placement,"loading":true}),
-                    )
+                    Ok(json!({"id":id,"title":title,"placement":placement,"loading":true}))
                 }
                 Err(_) => Err("Artifact path is not an absolute file path".into()),
             },
             BrowserToolOperation::ShowRemoteArtifact { .. } => {
                 Err("Remote artifacts are shown through their remote host connection".into())
+            }
+            BrowserToolOperation::UpdateArtifact { id, data } => {
+                let Some(path) = self
+                    .browsers
+                    .records
+                    .get(&id)
+                    .filter(|record| record.thread == Some(thread))
+                    .and_then(|record| record.artifact.clone())
+                else {
+                    let _ = reply.send(Err(format!(
+                        "{id} is not an open artifact of this Conversation"
+                    )));
+                    return;
+                };
+                if let Some(pane) = self.browsers.panes.get(&id) {
+                    pane.update(cx, |pane, _| pane.wake_poll());
+                }
+                let runtime = self.browsers.runtime.clone();
+                smol::spawn(async move {
+                    let _ = reply
+                        .send(BrowserAutomation::update_artifact(runtime, id, path, data).await);
+                })
+                .detach();
+                return;
             }
             BrowserToolOperation::CompleteArtifact { id } => {
                 let owned = self.browsers.records.get(&id).is_some_and(|record| {

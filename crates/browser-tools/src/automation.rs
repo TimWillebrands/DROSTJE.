@@ -140,6 +140,50 @@ impl BrowserAutomation {
         }
     }
 
+    pub async fn update_artifact(
+        runtime: BrowserRuntime,
+        id: BrowserId,
+        path: String,
+        data: serde_json::Map<String, Value>,
+    ) -> Result<Value, String> {
+        let url = url::Url::from_file_path(path).map_err(|_| "Invalid artifact path")?;
+        let data = Value::Object(data).to_string();
+        if data.len() > super::artifacts::MAX_UPDATE {
+            return Err("Artifact update exceeds 256 KiB".into());
+        }
+        let deadline = Instant::now() + Duration::from_secs(12);
+        runtime.activate(id)?;
+        let revision = loop {
+            let state = runtime.snapshot(id).ok_or_else(missing)?;
+            if let Some(error) = state.error {
+                return Err(error);
+            }
+            if !state.loading {
+                if state.url.split('#').next() != Some(url.as_str()) {
+                    return Err("The browser has navigated away from the artifact".into());
+                }
+                break state.document_revision;
+            }
+            pause(deadline, "Artifact is still loading. No update was sent").await?;
+        };
+        let script = format!(
+            r#"location.href.split('#')[0] === {} && document.readyState !== 'loading' && window.drostje && window.drostje.__update(JSON.parse({}))"#,
+            json!(url.as_str()),
+            json!(data)
+        );
+        let result = evaluate(&runtime, id, script, deadline).await?;
+        let Some(bindings) = result.as_f64() else {
+            return Err("The original artifact is no longer available for updates".into());
+        };
+        if !runtime
+            .snapshot(id)
+            .is_some_and(|s| s.document_revision == revision && !s.loading)
+        {
+            return Err("The artifact changed during delivery. Update outcome is unknown".into());
+        }
+        Ok(json!({"updated":id,"bindings":bindings as usize}))
+    }
+
     pub async fn viewport_result(
         runtime: BrowserRuntime,
         id: BrowserId,

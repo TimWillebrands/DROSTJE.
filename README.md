@@ -36,7 +36,7 @@ Kies bij de eerste start **Standard** om meteen te typen of **Vim** om met Vim-m
 2. Klik op de **+** naast het project en kies een agent. Met `Cmd-N` start je de standaardagent van het project.
 3. Typ je prompt in de composer. Return maakt een nieuwe regel en `Cmd-Return` verstuurt je prompt.
 4. Volg de antwoorden en toolkaarten. In **Changes** zie je ondertussen wat er in je werkboom verandert.
-5. Vraagt de agent om toestemming of invoer, beantwoord dat dan op de kaart in de Conversation.
+5. Beantwoord vragen op de pagina boven de composer. Toestemming voor een opdracht geef je apart op de kaart van de agent.
 6. Klaar om iets vast te leggen? **Commit…** boven de diff opent het commitformulier.
 
 `Cmd-.` onderbreekt een turn. Met `Cmd-Shift-P` open je de command palette: daar vind je alle opdrachten en hun sneltoetsen.
@@ -46,6 +46,14 @@ Kies bij de eerste start **Standard** om meteen te typen of **Vim** om met Vim-m
 Links staan je projecten en threads, in het midden je open tabs. Rechts heeft iedere thread een eigen zijbalk met onder andere **Changes**, **Terminal** en **Browser**. Sleep tabs naast of onder elkaar om de indeling aan te passen.
 
 Een **Conversation** is een gesprek met een agent. Een **Thread** is zo’n Conversation of een Factory thread. Met **Spaces** groepeer je projecten en threads per klus; iedere Space onthoudt zijn eigen tabs en indeling.
+
+### Interactieve pagina’s
+
+DROSTJE. geeft de agent de instructie om al zijn antwoorden, voortgang en vragen via HTML in de ingebouwde browser te tonen. Een kort antwoord kan uit één zin bestaan. Bij een keuze kun je bijvoorbeeld twee ontwerpen naast elkaar bekijken, een instelling uitproberen of wijzigingen per bestand beoordelen. De agent kan dezelfde pagina bijwerken terwijl je invoer blijft staan.
+
+Een vraag verschijnt boven de composer. Met **Focus artifact above the prompt** in de command palette ga je er met het toetsenbord naartoe. Gebruik Tab en Shift-Tab om binnen de pagina te bewegen en Return om te kiezen. Met `Cmd-Escape` ga je terug naar de kop van de pagina. In een formulier met één verzendknop werkt ook `Cmd-Return`. Je antwoord gaat naar dezelfde Conversation en je Draft blijft staan. De agent kan de pagina daarna als **Answered** inklappen. Je kunt haar in het gesprek weer openen.
+
+Pagina’s kunnen scripts uitvoeren en het netwerk gebruiken. Vul er geen wachtwoorden of sleutels in. Bij een onduidelijke verzendstatus controleer je eerst het gesprek. Na herladen kunnen invoer en tussentijdse updates weg zijn.
 
 ### Prompts, bestanden en terminals
 
@@ -115,8 +123,6 @@ Berichten delen geen geschiedenis, concepten of rechten. **Delivered** betekent 
 ### Browser en interactieve pagina’s
 
 De ingebouwde browser opent websites naast je Conversation. Agents kunnen pagina’s bedienen, screenshots maken en hun eigen webapp testen. Met `Cmd-L` ga je naar de adresbalk; `Cmd-R` herlaadt.
-
-Een agent kan ook een interactieve pagina in het gesprek tonen, bijvoorbeeld om opties te vergelijken of je iets te laten invullen. Je kunt je antwoord aanpassen zolang de pagina openstaat. Na afronden klapt hij in met **Answered**.
 
 Na een herstart laadt een bewaarde browserpagina pas wanneer je haar bekijkt of een agent haar gebruikt. Je hoeft geen andere pagina te sluiten om een nieuwe te openen. Een verborgen pagina die al geladen is, behoudt tijdens de sessie ook niet-verstuurde invoer.
 

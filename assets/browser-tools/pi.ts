@@ -6,6 +6,7 @@ import { registerPeerDelivery } from "./peer.mjs";
 export default function (api) {
   function schema(value) {
     const options = value.description ? { description: value.description } : {};
+    if (value.type === "object" && value.additionalProperties === true) return Type.Object({}, { ...options, additionalProperties: true });
     if (value.type === "object") {
       const properties = {};
       for (const [name, field] of Object.entries(value.properties)) {

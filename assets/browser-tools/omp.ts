@@ -6,6 +6,7 @@ export default function (api) {
   const z = api.zod;
   function schema(value) {
     let result;
+    if (value.type === "object" && value.additionalProperties === true) return z.object({}).passthrough().describe(value.description);
     if (value.type === "object") {
       const properties = {};
       for (const [name, field] of Object.entries(value.properties)) {

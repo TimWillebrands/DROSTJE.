@@ -1708,7 +1708,6 @@ const ALLOW: &str = "Allow";
 const DENY: &str = "Deny";
 const DENIED: &str = "The user denied this tool request.";
 const ASK_USER_QUESTION: &str = "AskUserQuestion";
-const ASK_WITH_ARTIFACT: &str = "AskUserQuestion is not available in DROSTJE. To ask the user, write an HTML page with a <form data-drostje=\"answer\"> (or data-drostje-send buttons) and call show_artifact; the user's answers arrive as artifact events. For a simple question, ask in plain text instead.";
 
 fn permission_request(
     request_id: String,
@@ -1717,7 +1716,7 @@ fn permission_request(
     let tool_name = request["tool_name"].as_str().unwrap_or("tool");
     let input = request["input"].clone();
     if tool_name == ASK_USER_QUESTION {
-        return Err(ASK_WITH_ARTIFACT.into());
+        return Err(super::ASK_WITH_ARTIFACT.into());
     }
     let display_name = request["display_name"]
         .as_str()

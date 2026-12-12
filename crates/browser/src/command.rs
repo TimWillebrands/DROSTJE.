@@ -96,7 +96,7 @@ pub struct ChannelEvent {
     pub body: String,
 }
 
-pub const MAX_CHANNEL_MESSAGE: usize = 3 * 32 * 1024;
+pub const MAX_CHANNEL_MESSAGE: usize = 32 * 1024;
 const CHANNEL_PREFIX: &str = "__DROSTJE_CHANNEL__";
 
 impl ChannelEvent {

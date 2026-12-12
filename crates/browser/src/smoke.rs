@@ -1204,3 +1204,116 @@ fn real_artifact_gallery_renders_in_both_theme_modes(browser: &Browser) {
         browser.runtime.close(id);
     }
 }
+
+#[test]
+#[ignore = "requires a working native Servo renderer and desktop graphics session"]
+fn artifact_shortcuts_respect_disabled_actions_and_report_delivery_without_extra_markup() {
+    let browser = Browser::start();
+    let path = browser.directory.join("interaction.html");
+    std::fs::write(
+        &path,
+        r#"<!doctype html><main data-drostje-artifact>
+        <form data-drostje=review>
+          <input name=__proto__ value=entry>
+          <input type=password name=private value=excluded>
+          <input type=checkbox name=flags value=on checked>
+          <button name=action value=save disabled>Save</button>
+        </form>
+        <div><button data-drostje-send=more value=detail>More</button></div>
+    </main>"#,
+    )
+    .unwrap();
+    let id = BrowserId::new_v4();
+    browser.runtime.open_artifact(
+        id,
+        url::Url::from_file_path(path).unwrap().to_string(),
+        String::new(),
+    );
+    browser.until("artifact ready", || !browser.snapshot(id).loading);
+    let enter = |control| {
+        let keys = [true, false].map(|pressed| BrowserCommand::Key {
+            key: "Enter".into(),
+            code: "Enter".into(),
+            pressed,
+            shift: false,
+            control,
+            alt: false,
+            meta: false,
+        });
+        let request = browser.runtime.dispatch(id, keys.into()).unwrap();
+        browser.until("key received", || {
+            browser
+                .runtime
+                .evaluation(&request)
+                .is_some_and(|r| r.is_ok())
+        });
+    };
+    browser.evaluate(id, "document.querySelector('input').focus(); true");
+    enter(true);
+    assert_eq!(
+        browser.evaluate(
+            id,
+            "document.querySelector('form').hasAttribute('data-drostje-state')"
+        ),
+        false
+    );
+    assert!(browser.runtime.take_channel(id).is_empty());
+    browser.evaluate(id, "document.querySelector('button').disabled=false; true");
+    enter(true);
+    let next = || {
+        let mut events = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while events.is_empty() {
+            assert!(Instant::now() < deadline, "no channel event");
+            events = browser.runtime.take_channel(id);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(events.len(), 1);
+        events.remove(0)
+    };
+    let form = next();
+    assert_eq!(
+        serde_json::from_str::<Value>(&form.body).unwrap()["data"],
+        serde_json::json!({"__proto__":"entry","flags":["on"],"action":"save"})
+    );
+    browser
+        .runtime
+        .receipt(id, form.id, ReceiptStatus::Delivered, None);
+    browser.evaluate(
+        id,
+        "document.querySelector('[data-drostje-send]').focus(); true",
+    );
+    enter(false);
+    let choice = next();
+    assert_eq!(choice.kind, "more");
+    let feedback = "document.querySelector('div [data-drostje-status]')?.textContent";
+    assert_eq!(browser.evaluate(id, feedback), "Sending…");
+    browser.runtime.receipt(
+        id,
+        choice.id,
+        ReceiptStatus::Failed,
+        Some("Agent closed".into()),
+    );
+    browser.until("standalone button shows delivery failure", || {
+        browser.evaluate(id, feedback) == "Agent closed"
+    });
+    enter(false);
+    let next_choice = next();
+    browser
+        .runtime
+        .receipt(id, next_choice.id, ReceiptStatus::Unknown, None);
+    browser.until("uncertain delivery warns the user", || {
+        browser
+            .evaluate(id, feedback)
+            .as_str()
+            .is_some_and(|text| text.contains("unknown"))
+    });
+    assert_eq!(
+        browser.evaluate(
+            id,
+            "document.querySelector('[data-drostje-send]').dataset.drostjeState"
+        ),
+        "unknown"
+    );
+    assert!(browser.runtime.take_channel(id).is_empty());
+}

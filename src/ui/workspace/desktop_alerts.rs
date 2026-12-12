@@ -9,14 +9,12 @@ impl Workspace {
         let seen = std::mem::replace(&mut self.seen_alert_sequence, state.alert_sequence);
         let window_active = window.is_window_active();
         let now = Instant::now();
-        let gate = &mut self.alert_gate;
-        let notifications: Vec<_> = state
-            .alerts_after(seen)
-            .filter(|alert| gate.admit(alert, window_active, now))
-            .map(|alert| system_notification(state, alert))
-            .collect();
-        for notification in notifications {
-            cx.show_system_notification(notification);
+        for alert in state.alerts_after(seen) {
+            if self.alert_gate.admit(alert, window_active, now) {
+                let waiting = matches!(alert, DesktopAlert::Thread { thread, .. }
+                    if self.docked_artifact(*thread).is_some());
+                cx.show_system_notification(system_notification(state, alert, waiting));
+            }
         }
     }
 
@@ -64,7 +62,11 @@ impl Workspace {
     }
 }
 
-fn system_notification(state: &AppState, alert: &DesktopAlert) -> SystemNotification {
+fn system_notification(
+    state: &AppState,
+    alert: &DesktopAlert,
+    waiting: bool,
+) -> SystemNotification {
     let (title, body) = match alert {
         DesktopAlert::Thread { thread, attention } => {
             let found = state.snapshot.threads.iter().find(|t| t.id == *thread);
@@ -79,7 +81,7 @@ fn system_notification(state: &AppState, alert: &DesktopAlert) -> SystemNotifica
                 .conversations
                 .get(thread)
                 .and_then(|session| session.error.as_deref());
-            (title, attention_body(*attention, harness, error))
+            (title, attention_body(*attention, harness, error, waiting))
         }
         DesktopAlert::Error(text) => (crate::APP_NAME.to_owned(), text.clone()),
     };
@@ -91,8 +93,14 @@ fn system_notification(state: &AppState, alert: &DesktopAlert) -> SystemNotifica
     }
 }
 
-fn attention_body(attention: Attention, harness: &str, error: Option<&str>) -> String {
+fn attention_body(
+    attention: Attention,
+    harness: &str,
+    error: Option<&str>,
+    waiting: bool,
+) -> String {
     match (attention, error) {
+        (Attention::Finished, _) if waiting => format!("{harness} is waiting for your answer"),
         (Attention::Question, _) => format!("{harness} is waiting for your answer"),
         (Attention::Finished, _) => format!("{harness} finished"),
         (Attention::Failed, Some(error)) => format!("{harness} failed: {error}"),
@@ -109,20 +117,27 @@ mod tests {
     #[test]
     fn the_alert_says_what_the_agent_needs_or_did() {
         assert_eq!(
-            attention_body(Attention::Question, "Claude Code", None),
+            attention_body(Attention::Question, "Claude Code", None, false),
             "Claude Code is waiting for your answer"
         );
         assert_eq!(
-            attention_body(Attention::Finished, "Codex", Some("ignored")),
+            attention_body(Attention::Finished, "Codex", Some("ignored"), false),
             "Codex finished"
         );
         assert_eq!(
-            attention_body(Attention::Failed, "OMP", Some("rate limited")),
+            attention_body(Attention::Finished, "Codex", None, true),
+            "Codex is waiting for your answer"
+        );
+        assert_eq!(
+            attention_body(Attention::Failed, "OMP", Some("rate limited"), true),
             "OMP failed: rate limited"
         );
-        assert_eq!(attention_body(Attention::Failed, "OMP", None), "OMP failed");
         assert_eq!(
-            attention_body(Attention::Stopped, "Pi", None),
+            attention_body(Attention::Failed, "OMP", None, false),
+            "OMP failed"
+        );
+        assert_eq!(
+            attention_body(Attention::Stopped, "Pi", None, true),
             "Pi stopped without reporting a result"
         );
     }

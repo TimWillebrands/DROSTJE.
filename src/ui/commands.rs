@@ -1136,9 +1136,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(
             "tab",
             NoAction,
-            Some("Terminal || (PromptEditor && !CaretPopup)"),
+            Some("Browser || Terminal || (PromptEditor && !CaretPopup)"),
         ),
-        KeyBinding::new("shift-tab", NoAction, Some("Terminal || PromptEditor")),
+        KeyBinding::new("shift-tab", NoAction, Some("Browser || Terminal || PromptEditor")),
         KeyBinding::new(secondary!("alt-h"), FocusLeft, pane_navigation),
         KeyBinding::new(secondary!("alt-j"), FocusDown, pane_navigation),
         KeyBinding::new(secondary!("alt-k"), FocusUp, pane_navigation),
@@ -2595,6 +2595,7 @@ mod tests {
         ];
         for (context, tab, navigation_allowed) in [
             ("Terminal NativeInput NativeSurface", "tab", true),
+            ("Browser NativeInput", "tab", true),
             ("NativeInput NativeSurface PromptEditor", "tab", true),
             (
                 "NativeInput NativeSurface PromptEditor CaretPopup",
@@ -2724,7 +2725,7 @@ mod tests {
                 let submit_key = gpui_kit::Keystroke::parse_with_os("secondary-enter", os)
                     .unwrap()
                     .unparse(os);
-                let submit = if context.starts_with("Terminal") {
+                let submit = if context.starts_with("Terminal") || context.starts_with("Browser") {
                     submit_key.as_str()
                 } else {
                     "submit"

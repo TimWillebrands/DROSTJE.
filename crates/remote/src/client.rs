@@ -881,6 +881,27 @@ fn process_response(
     sender: &Sender<ClientRequest>,
     runtimes: &mut HashMap<Uuid, Runtime>,
 ) {
+    let mut forward = |thread, generation, call, operation| {
+        let Some(runtime) = admit_desktop_call(runtimes, outgoing, epoch, thread, generation, call)
+        else {
+            return;
+        };
+        let server = runtime.artifacts.clone();
+        let sender = sender.clone();
+        smol::spawn(async move {
+            let result = desktop_tool(server, thread, operation).await;
+            let _ = sender
+                .send(ClientRequest::NetworkReply {
+                    thread,
+                    epoch,
+                    generation,
+                    call,
+                    result,
+                })
+                .await;
+        })
+        .detach();
+    };
     match response {
         Response::Opened {
             id,
@@ -1180,38 +1201,29 @@ fn process_response(
             })
             .detach();
         }
+        Response::ArtifactUpdate {
+            thread,
+            generation,
+            call,
+            browser,
+            data,
+        } => forward(
+            thread,
+            generation,
+            call,
+            BrowserToolOperation::UpdateArtifact { id: browser, data },
+        ),
         Response::ArtifactComplete {
             thread,
             generation,
             call,
             browser,
-        } => {
-            let Some(runtime) =
-                admit_desktop_call(runtimes, outgoing, epoch, thread, generation, call)
-            else {
-                return;
-            };
-            let server = runtime.artifacts.clone();
-            let sender = sender.clone();
-            smol::spawn(async move {
-                let result = desktop_tool(
-                    server,
-                    thread,
-                    BrowserToolOperation::CompleteArtifact { id: browser },
-                )
-                .await;
-                let _ = sender
-                    .send(ClientRequest::NetworkReply {
-                        thread,
-                        epoch,
-                        generation,
-                        call,
-                        result,
-                    })
-                    .await;
-            })
-            .detach();
-        }
+        } => forward(
+            thread,
+            generation,
+            call,
+            BrowserToolOperation::CompleteArtifact { id: browser },
+        ),
     }
 }
 

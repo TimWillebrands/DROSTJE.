@@ -190,6 +190,18 @@ pub fn tool_summary(name: &str, input: &Value) -> ToolSummary {
             .map(str::to_owned),
         ToolKind::WebSearch => text_field(input, "query").map(str::to_owned),
         ToolKind::WebFetch => text_field(input, "url").map(str::to_owned),
+        ToolKind::Other if name.ends_with("show_artifact") => {
+            if input.get("id").is_some() {
+                Some("Update artifact".to_owned())
+            } else {
+                Some(
+                    text_field(input, "title")
+                        .or_else(|| text_field(input, "path"))
+                        .unwrap_or("HTML artifact")
+                        .to_owned(),
+                )
+            }
+        }
         ToolKind::Other => None,
     };
     ToolSummary {
@@ -346,6 +358,18 @@ mod tests {
             "mcp__drostje__show_artifact",
             "drostje_show_artifact",
         ] {
+            assert_eq!(
+                tool_summary(artifact, &json!({"html":"<p>Text</p>","title":"Review"})).body,
+                "Review"
+            );
+            assert_eq!(
+                tool_summary(artifact, &json!({"html":"<p>Text</p>"})).body,
+                "HTML artifact"
+            );
+            assert_eq!(
+                tool_summary(artifact, &json!({"id":"abc","data":{"note":"edit"}})).body,
+                "Update artifact"
+            );
             assert!(has_own_card(artifact), "{artifact}");
         }
         assert!(!has_own_card("bash"));

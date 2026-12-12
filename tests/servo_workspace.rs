@@ -80,8 +80,11 @@ mod macos {
         name: &str,
         args: Value,
     ) -> Value {
-        let response = request(cx, window, endpoint, thread, name, args);
-        assert!(response.get("error").is_none(), "{response}");
+        let response = request(cx, window, endpoint, thread, name, args.clone());
+        assert!(
+            response.get("error").is_none(),
+            "{name} {args} → {response}"
+        );
         response["result"].clone()
     }
     fn assert_tab_closed(
@@ -497,6 +500,32 @@ mod macos {
             );
         })
         .unwrap();
+        let elsewhere = url::Url::from_file_path(directory.join("artifact.html")).unwrap();
+        tool(
+            cx,
+            window,
+            endpoint,
+            thread,
+            "browser",
+            json!({"action":"navigate","id":second_id,"url":elsewhere.as_str()}),
+        );
+        tool(
+            cx,
+            window,
+            endpoint,
+            thread,
+            "browser",
+            json!({"action":"wait","id":second_id,"script":"document.title === 'Workspace Servo'"}),
+        );
+        let stale = request(
+            cx,
+            window,
+            endpoint,
+            thread,
+            "show_artifact",
+            json!({"id":second_id,"data":{"note":"private"}}),
+        );
+        assert!(stale.to_string().contains("navigated away"), "{stale}");
         for id in [first_id, second_id] {
             tool(
                 cx,
@@ -526,7 +555,7 @@ mod macos {
         state: &Entity<AppState>,
         endpoint: &str,
         thread: Uuid,
-        directory: &Path,
+        other_thread: Uuid,
     ) {
         use drostje::harness::{
             ConversationCommand, ConversationEvent, ConversationState, PeerDeliveryOutcome,
@@ -566,14 +595,45 @@ mod macos {
             }
         };
         let submit = |cx: &mut HeadlessAppContext, id: &str| {
-            tool(
+            let browser = |cx: &mut HeadlessAppContext, args| {
+                tool(cx, window, endpoint, thread, "browser", args)
+            };
+            browser(
                 cx,
-                window,
-                endpoint,
-                thread,
-                "browser",
-                json!({"action":"evaluate","id":id,"script":"document.querySelector('button').click(); true"}),
+                json!({"action":"wait","id":id,"script":"!!document.querySelector('main[data-drostje-artifact] input')"}),
             );
+            cx.update_window(window.into(), |_, window, cx| {
+                assert_eq!(
+                    window.find("docked-artifact-surface").focused(),
+                    Some(true),
+                    "artifact must own focus before Tab"
+                );
+                window.press("tab", cx);
+                assert_eq!(
+                    window.find("docked-artifact-surface").focused(),
+                    Some(true),
+                    "Tab should cycle page controls"
+                );
+            })
+            .unwrap();
+            browser(
+                cx,
+                json!({"action":"wait","id":id,"script":"document.activeElement.name === 'scope'"}),
+            );
+            cx.update_window(window.into(), |_, window, cx| {
+                for key in ["w", "o", "r", "k", "s", "p", "a", "c", "e"] {
+                    window.press(key, cx);
+                }
+            })
+            .unwrap();
+            browser(
+                cx,
+                json!({"action":"wait","id":id,"script":"document.activeElement.value === 'workspace'"}),
+            );
+            cx.update_window(window.into(), |_, window, cx| {
+                window.press("secondary-enter", cx)
+            })
+            .unwrap();
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {
                 pump(cx, window);
@@ -605,14 +665,19 @@ mod macos {
             }
         };
 
-        let page = directory.join("ask.html");
+        let html = r#"<form class=ask data-drostje=answer>
+          <label>Scope <input name=scope required></label>
+          <button class=primary>Send</button>
+          <output data-drostje-text=summary></output>
+        </form>
+        <script>window.addEventListener('drostje:update', e => window.rows = e.detail.rows)</script>"#;
         let shown = tool(
             cx,
             window,
             endpoint,
             thread,
             "show_artifact",
-            json!({"path":page,"title":"Pick a scope","placement":"composer"}),
+            json!({"html":html,"title":"Pick a scope","placement":"composer"}),
         );
         let id = shown["id"].as_str().unwrap().to_owned();
         state.update(cx, |state, cx| {
@@ -658,6 +723,8 @@ mod macos {
         pump(cx, window);
         let delivery = submit(cx, &id);
         assert!(delivery.messages[0].body.contains(r#""type":"answer""#));
+        assert!(delivery.messages[0].body.contains(r#""scope":"workspace""#));
+        assert_eq!(delivery.messages[0].sender.to_string(), id);
         accept(cx, delivery.attempt);
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
@@ -684,6 +751,50 @@ mod macos {
             "a delivered answer leaves the page open for corrections"
         );
 
+        let text = "<b>All</b> </script>'); throw new Error('test') //";
+        let result = tool(
+            cx,
+            window,
+            endpoint,
+            thread,
+            "show_artifact",
+            json!({"id":id,"data":{"summary":text,"rows":[{"name":"core"}]}}),
+        );
+        assert_eq!(result, json!({"updated":id,"bindings":1}));
+        let page = tool(
+            cx,
+            window,
+            endpoint,
+            thread,
+            "browser",
+            json!({"action":"evaluate","id":id,"script":r#"({
+                summary:document.querySelector('output').textContent,
+                nested:!!document.querySelector('output b'),
+                value:document.activeElement.value, rows:window.rows,
+                form:document.querySelector('form').dataset.drostjeState
+            })"#}),
+        );
+        assert_eq!(
+            page,
+            json!({"summary":text,"nested":false,"value":"workspace","rows":[{"name":"core"}],"form":"sent"})
+        );
+        assert!(
+            native.try_recv().is_err(),
+            "updates must never submit a form"
+        );
+        assert_eq!(docked_sessions(cx, state), [id.clone()]);
+        let stranger = request(
+            cx,
+            window,
+            endpoint,
+            other_thread,
+            "show_artifact",
+            json!({"id":id,"data":{"summary":"wrong Conversation"}}),
+        );
+        assert!(
+            stranger.to_string().contains("not an open artifact"),
+            "{stranger}"
+        );
         let stranger = request(
             cx,
             window,
@@ -748,6 +859,129 @@ mod macos {
             json!({"action":"close","id":id}),
         );
         pump(cx, window);
+        assert_kit_examples(cx, window, workspace, endpoint, thread);
+        assert!(native.try_recv().is_err(), "previewing must stay local");
+    }
+
+    fn assert_kit_examples(
+        cx: &mut HeadlessAppContext,
+        window: WindowHandle<Root>,
+        workspace: &Entity<Workspace>,
+        endpoint: &str,
+        thread: Uuid,
+    ) {
+        let guide = include_str!("../assets/artifact-kit/REFERENCE.md");
+        let mut tested = Vec::new();
+        for example in guide.split("```json\n").skip(1) {
+            let args: Value = serde_json::from_str(example.split_once("\n```").unwrap().0).unwrap();
+            let shown = tool(cx, window, endpoint, thread, "show_artifact", args);
+            let id = &shown["id"];
+            let browser = |cx: &mut HeadlessAppContext, action: &str, script: &str| {
+                tool(
+                    cx,
+                    window,
+                    endpoint,
+                    thread,
+                    "browser",
+                    json!({
+                        "action":action,"id":id,"script":script
+                    }),
+                )
+            };
+            browser(
+                cx,
+                "wait",
+                "!!document.querySelector('main[data-drostje-artifact]')",
+            );
+            let title = shown["title"].as_str().unwrap_or_default();
+            tested.push(title.to_owned());
+            match title {
+                "" => assert_eq!(
+                    browser(cx, "evaluate", "document.querySelector('kbd').textContent"),
+                    "Cmd-Escape"
+                ),
+                "Verification" => {
+                    let result = tool(
+                        cx,
+                        window,
+                        endpoint,
+                        thread,
+                        "show_artifact",
+                        json!({"id":id,"data":{"stage":"Running Servo checks"}}),
+                    );
+                    assert_eq!(result["bindings"], 1);
+                    assert_eq!(
+                        browser(
+                            cx,
+                            "evaluate",
+                            "document.querySelector('output').textContent"
+                        ),
+                        "Running Servo checks"
+                    );
+                }
+                "Type size" => {
+                    cx.update_window(window.into(), |_, window, cx| {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.execute(Command::FocusComposerArtifact, window, cx)
+                        });
+                    })
+                    .unwrap();
+                    pump(cx, window);
+                    cx.update_window(window.into(), |_, window, cx| window.press("tab", cx))
+                        .unwrap();
+                    browser(cx, "wait", "document.activeElement.name === 'px'");
+                    cx.update_window(window.into(), |_, window, cx| window.press("right", cx))
+                        .unwrap();
+                    browser(
+                        cx,
+                        "wait",
+                        "document.getElementById('sample').style.fontSize === '17px'",
+                    );
+                    screenshot(cx, window, "workspace-artifact-preview.png");
+                    let track = browser(
+                        cx,
+                        "evaluate",
+                        "document.querySelector('input').getBoundingClientRect().toJSON()",
+                    );
+                    let x = track["left"].as_f64().unwrap();
+                    let width = track["width"].as_f64().unwrap();
+                    let y = track["top"].as_f64().unwrap() + track["height"].as_f64().unwrap() / 2.;
+                    tool(
+                        cx,
+                        window,
+                        endpoint,
+                        thread,
+                        "browser",
+                        json!({
+                            "action":"drag","id":id,"x":x + width * 0.25,"y":y,"to_x":x + width * 0.8,"to_y":y
+                        }),
+                    );
+                    browser(
+                        cx,
+                        "wait",
+                        "parseFloat(document.getElementById('sample').style.fontSize) > 24",
+                    );
+                }
+                "Scope" => assert_eq!(
+                    browser(
+                        cx,
+                        "evaluate",
+                        "document.querySelector('form').checkValidity()"
+                    ),
+                    false
+                ),
+                _ => panic!("Untested model example {title}"),
+            }
+            tool(
+                cx,
+                window,
+                endpoint,
+                thread,
+                "browser",
+                json!({"action":"close","id":id}),
+            );
+        }
+        assert_eq!(tested, ["", "Verification", "Type size", "Scope"]);
     }
 
     fn assert_inline_artifact(
@@ -1512,10 +1746,14 @@ mod macos {
             commands::bind_keys(cx);
         });
         let state = cx.new(|cx| AppState::new(bootstrap, cx));
-        let thread = state.update(&mut cx, |state, _| {
+        let (thread, other_thread) = state.update(&mut cx, |state, _| {
             state.select_project(project.id);
             state.new_thread(ThreadKind::Conversation).unwrap();
-            state.selected_thread.unwrap()
+            let other = state.selected_thread.unwrap();
+            state.new_thread(ThreadKind::Conversation).unwrap();
+            let selected = state.selected_thread.unwrap();
+            state.close_thread(other);
+            (selected, other)
         });
         let mut workspace = None;
         let window = cx
@@ -1653,7 +1891,13 @@ mod macos {
             &mut cx, window, &workspace, &state, &endpoint, thread, &directory,
         );
         assert_agent_completes_artifact(
-            &mut cx, window, &workspace, &state, &endpoint, thread, &directory,
+            &mut cx,
+            window,
+            &workspace,
+            &state,
+            &endpoint,
+            thread,
+            other_thread,
         );
         let png = directory.join("tool.png");
         let saved = tool(

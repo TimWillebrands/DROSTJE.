@@ -1,15 +1,17 @@
 [
   {
     "name": "show_artifact",
-    "description": "Display an existing HTML file for user input or visual output.\n- Write the file first; pass its absolute path. Returns browser ID and path, or a file/runtime error. Does not create files or accept HTML source.\n- placement=composer: choices, forms and reviews awaiting answers. placement=conversation (default): reports and visualisations. Docking a new page moves the previous one into the transcript.\n- Input: use <form data-drostje=\"answer\">, data-drostje-send buttons or window.drostje.send(type, data). The artifact kit is injected automatically. End your turn after showing an interactive page; answers arrive as artifact events. Never poll, answer for the user or collect secrets/permission approvals.\n- Call complete_artifact with the returned ID once all required answers are clear; otherwise keep the page open for corrections.\n- Layout: one <main data-drostje-artifact>, responsive width, natural height. Avoid viewport-height shells and nested scroll areas.\n- Local: relative assets resolve beside the HTML file. Remote: one self-contained file, at most 2 MiB; inline all assets.\n- Unsandboxed: scripts and network requests execute.",
+    "description": "Your only channel for user-facing replies. Send HTML for everything from a sentence to an interactive workspace. The page is the answer. End without repeating it in text.\n- Create with html (a fragment or full document) OR path (existing HTML file), plus optional title and placement. Returns browser id. Scripts and network access run unsandboxed.\n- Ask with placement=composer and e.g. <form data-drostje=answer><input name=topic required><button>Send</button></form>. For custom interactions use drostje.send(type,data). End the turn when waiting for input. Never poll, submit for the user or collect secrets or permissions.\n- Update with only id and data. Preserves the live page. Sets text on elements like <output data-drostje-text=result> for matching keys and fires drostje:update on window with the object as event.detail. Returns updated browser ID and count of text bindings, not confirmation of user action.\n- complete_artifact(id) collapses a finished question.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "path": {"type": "string", "description": "Absolute path to an existing HTML file, normally /tmp/artifact-name.html."},
-        "title": {"type": "string", "description": "Short title shown to the user."},
-        "placement": {"type": "string", "enum": ["conversation", "composer"], "description": "composer: questions awaiting answers. conversation (default): reports and visualisations."}
+        "html": {"type": "string", "description": "Self-contained HTML up to 512 KiB. Fragments get a responsive main wrapper. Start full documents with a doctype or html tag."},
+        "path": {"type": "string", "description": "Alternative to html. Absolute file path. Relative assets resolve locally. On a remote Host inline all assets, max 2 MiB."},
+        "title": {"type": "string", "description": "Short title for a new page."},
+        "placement": {"type": "string", "enum": ["conversation", "composer"], "description": "conversation (default) in the transcript, composer above the prompt for input."},
+        "id": {"type": "string", "description": "For updates only. Browser UUID from show_artifact in this Conversation."},
+        "data": {"type": "object", "additionalProperties": true, "description": "For updates only. Arbitrary JSON object up to 256 KiB for the page."}
       },
-      "required": ["path"],
       "additionalProperties": false
     }
   },
@@ -151,7 +153,7 @@
 
   {
     "name": "complete_artifact",
-    "description": "Mark an artifact Answered once all required answers are clear.\n- Requires the browser ID from show_artifact. Collapses the page, moves it out of the composer dock and restores composer focus; the live page remains reopenable.\n- Missing, unclear or contradictory answers: keep it open; ask in the Conversation or update the page so the user can correct and resend.",
+    "description": "Mark an artifact Answered once all required answers are clear.\n- Requires the browser ID from show_artifact. Collapses the page, moves it out of the composer dock and restores composer focus; the live page remains reopenable.\n- Missing, unclear or contradictory answers: keep it open; use show_artifact to update the page so the user can correct and resend. Keep final results visible in a separate Conversation page.",
     "inputSchema": {
       "type": "object",
       "properties": {

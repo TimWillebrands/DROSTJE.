@@ -2,6 +2,8 @@ use super::*;
 use crate::browser::{ChannelEvent, ReceiptStatus};
 
 const MAX_QUEUED: usize = 128;
+const MAX_BATCH_EVENTS: usize = 32;
+const MAX_BATCH_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct ArtifactEvent {
@@ -50,6 +52,22 @@ struct Attempt {
 }
 
 impl Outbox {
+    fn take_batch(&mut self) -> Vec<ArtifactEvent> {
+        let mut bytes = 0;
+        let count = self
+            .queued
+            .iter()
+            .take(MAX_BATCH_EVENTS)
+            .take_while(|queued| {
+                bytes += queued.event.body.len() + queued.title.len();
+                bytes <= MAX_BATCH_BYTES
+            })
+            .count();
+        self.queued
+            .drain(..count.max(1).min(self.queued.len()))
+            .collect()
+    }
+
     fn new(generation: Uuid) -> Self {
         Self {
             generation,
@@ -369,7 +387,7 @@ impl AppState {
         let Some(outbox) = self.artifacts.outboxes.get_mut(&thread) else {
             return;
         };
-        let events: Vec<ArtifactEvent> = outbox.queued.drain(..).collect();
+        let events = outbox.take_batch();
         let attempt = Uuid::new_v4();
         let messages = events
             .iter()
@@ -473,6 +491,39 @@ impl AppState {
                 Some(reason.to_owned()),
             )
         }));
+    }
+}
+
+#[cfg(test)]
+mod batching {
+    use super::{ArtifactEvent, ChannelEvent, Outbox};
+    use uuid::Uuid;
+
+    #[test]
+    fn bursts_are_split_at_both_limits_without_losing_or_reordering_events() {
+        let mut outbox = Outbox::new(Uuid::new_v4());
+        let browser = Uuid::new_v4();
+        for index in 0..40 {
+            outbox.queued.push_back(ArtifactEvent {
+                browser,
+                title: "Feedback".into(),
+                event: ChannelEvent {
+                    id: index.to_string(),
+                    kind: "answer".into(),
+                    body: "a".repeat(if index < 32 { 100 } else { 16000 }),
+                },
+            });
+        }
+        let batches = [
+            outbox.take_batch(),
+            outbox.take_batch(),
+            outbox.take_batch(),
+        ];
+        assert_eq!(batches.each_ref().map(Vec::len), [32, 4, 4]);
+        for (index, queued) in batches.into_iter().flatten().enumerate() {
+            assert_eq!(queued.event.id, index.to_string());
+        }
+        assert!(outbox.queued.is_empty());
     }
 }
 

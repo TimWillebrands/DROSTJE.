@@ -1,5 +1,5 @@
 export const ASK_TOOL = "ask";
-export const ASK_GUIDANCE = "ask is unavailable. For choices or forms: write HTML with <form data-drostje=\"answer\"> or data-drostje-send buttons; call show_artifact with placement=\"composer\"; end your turn. Answers arrive as artifact events. For a single yes/no or short free-form question, use plain chat.";
+export const ASK_GUIDANCE = 'Use show_artifact with placement="composer" and html containing a <form data-drostje="answer"> or data-drostje-send buttons. End the turn for artifact events. Never collect secrets or permissions this way.';
 
 export function registerArtifactQuestions(api) {
   if (typeof api.on !== "function") return;

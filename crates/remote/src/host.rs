@@ -900,9 +900,12 @@ impl Host {
             WireCommand::DeliverPeer { attempt, messages } => {
                 ensure!(
                     messages.len() <= 32
-                        && messages
-                            .iter()
-                            .all(|message| message.body.len() <= drostje_network::MAX_BODY_BYTES),
+                        && messages.iter().all(|message| message.body.len()
+                            <= match message.origin {
+                                harness::ContextOrigin::Peer => drostje_network::MAX_BODY_BYTES,
+                                harness::ContextOrigin::Artifact =>
+                                    drostje_browser_tools::MAX_ARTIFACT_EVENT,
+                            }),
                     "Peer delivery exceeds host limits"
                 );
                 let (cancel, cancelled) = async_channel::bounded(1);
@@ -1091,6 +1094,21 @@ impl Host {
         {
             return self.artifact(thread, name, title, html, placement, reply);
         }
+        if let BrowserToolOperation::UpdateArtifact { id, data } = operation {
+            return self.desktop_call(
+                thread,
+                self.desktop.artifact_updates,
+                "The attached desktop cannot update artifacts. Update DROSTJE on the desktop",
+                reply,
+                |generation, call| Response::ArtifactUpdate {
+                    thread,
+                    generation,
+                    call,
+                    browser: id,
+                    data,
+                },
+            );
+        }
         if let BrowserToolOperation::CompleteArtifact { id } = operation {
             return self.complete_artifact(thread, id, reply);
         }
@@ -1155,7 +1173,7 @@ impl Host {
         self.desktop_call(
             thread,
             supported,
-            "The attached desktop DROSTJE cannot show remote artifacts; update DROSTJE on the desktop, or ask in plain text",
+            "The attached desktop DROSTJE cannot show remote artifacts. Please update DROSTJE on the desktop",
             reply,
             |generation, call| Response::ArtifactRequest {
                 thread,
@@ -2122,6 +2140,48 @@ mod tests {
         assert_eq!(response.recv().unwrap().unwrap(), json!({"id":"shown"}));
 
         let browser = Uuid::new_v4();
+        let update = || {
+            let (reply, response) = mpsc::channel();
+            (
+                BrowserToolRequest {
+                    thread,
+                    operation: BrowserToolOperation::UpdateArtifact {
+                        id: browser,
+                        data: serde_json::from_value(json!({"rows":[1,2]})).unwrap(),
+                    },
+                    reply,
+                },
+                response,
+            )
+        };
+        let (request_update, response) = update();
+        host.tool(request_update);
+        let Response::ArtifactUpdate {
+            call,
+            browser: forwarded,
+            generation: actual,
+            data,
+            ..
+        } = decoded(&responses.try_recv().unwrap())
+        else {
+            panic!("expected data for the live page")
+        };
+        assert_eq!((actual, forwarded), (generation, browser));
+        assert_eq!(data["rows"], json!([1, 2]));
+        host.request(request(
+            &host,
+            thread,
+            Operation::NetworkResponse {
+                call,
+                result: Ok(json!({"updated":browser})),
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            response.recv().unwrap().unwrap()["updated"],
+            browser.to_string()
+        );
+
         let (reply, response) = mpsc::channel();
         host.tool(BrowserToolRequest {
             thread,
@@ -2153,6 +2213,16 @@ mod tests {
         partial["capabilities"] = json!({"artifacts": true});
         host.request(serde_json::from_value(partial).unwrap())
             .unwrap();
+        let (request_update, response) = update();
+        host.tool(request_update);
+        assert!(
+            response
+                .recv()
+                .unwrap()
+                .unwrap_err()
+                .contains("cannot update artifacts")
+        );
+        assert!(responses.try_recv().is_err());
         let (reply, response) = mpsc::channel();
         host.tool(BrowserToolRequest {
             thread,
@@ -2241,6 +2311,40 @@ mod tests {
         assert!(matches!(
             host.runtimes[&thread].controls.get("spend"),
             Some(ConversationEvent::UsageUpdated(latest)) if *latest == spend(250)
+        ));
+    }
+
+    #[test]
+    fn artifact_answers_have_their_own_budget_without_raising_the_peer_limit() {
+        let temp = Temp::new();
+        let (mut host, thread, commands, _responses) = fixture(&temp.0);
+        let deliver = |origin, bytes: usize| {
+            let prefix = r#"{"v":1,"id":"a","type":"answer","data":""#;
+            WireCommand::DeliverPeer {
+                attempt: Uuid::new_v4(),
+                messages: vec![harness::PeerMessage {
+                    id: Uuid::new_v4(),
+                    sender: Uuid::new_v4(),
+                    sender_name: "Notes".into(),
+                    space: Uuid::new_v4(),
+                    body: format!("{prefix}{}\"}}", "x".repeat(bytes - prefix.len() - 2)),
+                    origin,
+                    reply_to: None,
+                    expect_reply: false,
+                    report: None,
+                }],
+            }
+        };
+        use harness::ContextOrigin::{Artifact, Peer};
+        for rejected in [deliver(Peer, 8193), deliver(Artifact, 32769)] {
+            assert!(host.command(Uuid::new_v4(), thread, rejected).is_err());
+        }
+        assert!(commands.try_recv().is_err());
+        host.command(Uuid::new_v4(), thread, deliver(Artifact, 32768))
+            .unwrap();
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(ConversationCommand::DeliverPeer(_))
         ));
     }
 

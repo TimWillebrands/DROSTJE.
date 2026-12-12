@@ -686,16 +686,19 @@ ul.choices label, ol.choices label { display: block; }
 
 form[data-drostje-state="sending"] { cursor: progress; }
 form.ask[data-drostje-state="sent"] { border-left-color: var(--dk-ok); }
+form.ask[data-drostje-state="unknown"] { border-left-color: var(--dk-warn); }
 form.ask[data-drostje-state="failed"] { border-left-color: var(--dk-bad); }
 
 [data-drostje-status][data-state="sending"],
 [data-drostje-status][data-state="queued"] { color: var(--dk-muted); }
 [data-drostje-status][data-state="sent"] { color: var(--dk-ok); }
+[data-drostje-status][data-state="unknown"] { color: var(--dk-warn); }
 [data-drostje-status][data-state="failed"] { color: var(--dk-bad); }
 
 [data-drostje-send][data-drostje-state="sending"] { color: var(--dk-muted); cursor: progress; }
 [data-drostje-send][data-drostje-state="queued"] { color: var(--dk-muted); }
 [data-drostje-send][data-drostje-state="sent"] { border-color: var(--dk-ok); color: var(--dk-ok); }
+[data-drostje-send][data-drostje-state="unknown"] { border-color: var(--dk-warn); color: var(--dk-warn); }
 [data-drostje-send][data-drostje-state="failed"] { border-color: var(--dk-bad); color: var(--dk-bad); }
 
 @media (max-width: 560px) {

@@ -16,6 +16,8 @@ pub struct Capabilities {
     #[serde(default)]
     pub artifact_completion: bool,
     #[serde(default)]
+    pub artifact_updates: bool,
+    #[serde(default)]
     pub image_reuse: bool,
 }
 
@@ -23,6 +25,7 @@ impl Capabilities {
     pub const DESKTOP: Self = Self {
         artifacts: true,
         artifact_completion: true,
+        artifact_updates: true,
         image_reuse: true,
     };
 }
@@ -104,13 +107,6 @@ pub enum ReceiptStatus {
     Rejected(String),
     Unknown(String),
 }
-#[cfg_attr(
-    feature = "browser",
-    expect(
-        clippy::large_enum_variant,
-        reason = "Desktop events are serialized immediately; keep them inline to avoid an allocation per event"
-    )
-)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Response {
     Opened {
@@ -158,6 +154,13 @@ pub enum Response {
         html: String,
         #[serde(default)]
         placement: drostje_browser_tools::ArtifactPlacement,
+    },
+    ArtifactUpdate {
+        thread: Uuid,
+        generation: Uuid,
+        call: Uuid,
+        browser: Uuid,
+        data: serde_json::Map<String, Value>,
     },
     ArtifactComplete {
         thread: Uuid,
@@ -428,6 +431,7 @@ mod tests {
         assert_eq!(request.capabilities, Capabilities::default());
         assert!(!request.capabilities.artifacts);
         assert!(!request.capabilities.artifact_completion);
+        assert!(!request.capabilities.artifact_updates);
         assert!(!request.capabilities.image_reuse);
         let future: Capabilities =
             serde_json::from_value(serde_json::json!({"artifacts":true,"later":true})).unwrap();
@@ -444,6 +448,7 @@ mod tests {
         assert_eq!(new["version"], 1);
         assert_eq!(new["capabilities"]["artifacts"], true);
         assert_eq!(new["capabilities"]["artifact_completion"], true);
+        assert_eq!(new["capabilities"]["artifact_updates"], true);
         assert_eq!(new["capabilities"]["image_reuse"], true);
         let command: WireCommand = serde_json::from_value(serde_json::json!({"DeliverPeer":{
             "attempt":Uuid::new_v4(),"messages":[{"id":Uuid::new_v4(),"sender":Uuid::new_v4(),

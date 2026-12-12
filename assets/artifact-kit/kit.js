@@ -102,6 +102,20 @@
       } catch (_) {}
     }
 
+    function __update(data) {
+      let bindings = 0;
+      for (const el of document.querySelectorAll("[data-drostje-text]")) {
+        const key = el.getAttribute("data-drostje-text");
+        if (!Object.prototype.hasOwnProperty.call(data, key)) continue;
+        if (el.matches("script, style, input, select, textarea") || el.isContentEditable) continue;
+        const value = data[key];
+        el.textContent = value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+        bindings++;
+      }
+      window.dispatchEvent(new CustomEvent("drostje:update", { detail: data }));
+      return bindings;
+    }
+
     function __theme(cssText) {
       try {
         const doc = document;
@@ -123,7 +137,7 @@
     }
 
     Object.defineProperty(window, "drostje", {
-      value: Object.freeze({ version: 1, send, __receipt, __theme }),
+      value: Object.freeze({ version: 1, send, __receipt, __theme, __update }),
       writable: false,
       configurable: false,
       enumerable: false,
@@ -166,7 +180,7 @@
     }
 
     function isDisabled(el) {
-      return el.disabled === true || el.getAttribute("aria-disabled") === "true";
+      return el.disabled === true || el.matches(":disabled") || el.getAttribute("aria-disabled") === "true";
     }
 
     function setDisabled(el, on) {
@@ -188,7 +202,7 @@
         case "failed":
           return { state: "failed", text: receipt.reason || "Not delivered" };
         default:
-          return { state: "failed", text: "Delivery unknown \u2014 check the conversation" };
+          return { state: "unknown", text: "Delivery unknown \u2014 check the conversation" };
       }
     }
 
@@ -216,7 +230,7 @@
         const name = el.name;
         const tag = el.localName;
         if (!name || el.disabled || tag === "button" || tag === "fieldset" || tag === "output" || tag === "object") continue;
-        if (tag === "input" && /^(submit|reset|button|image|file)$/.test(el.type)) continue;
+        if (tag === "input" && /^(submit|reset|button|image|file|password)$/.test(el.type)) continue;
         try {
           if (el.matches(":disabled")) continue;
         } catch (_) {}
@@ -225,7 +239,7 @@
         if (!field) fields.set(name, (field = { kind, count: 0, plain: false, values: [] }));
         field.count += 1;
         if (kind === "checkbox") {
-          field.plain = !el.hasAttribute("value") || el.value === "on";
+          field.plain = !el.hasAttribute("value");
           if (el.checked) field.values.push(el.value);
         } else if (kind === "radio") {
           if (el.checked) field.values.push(el.value);
@@ -235,7 +249,7 @@
           field.values.push(String(el.value));
         }
       }
-      const data = {};
+      const data = Object.create(null);
       for (const [name, field] of fields) {
         if (field.kind === "checkbox") {
           data[name] = field.count === 1 && field.plain ? field.values.length === 1 : field.values;
@@ -251,24 +265,26 @@
       return data;
     }
 
+    function createStatus(parent, after) {
+      const status = document.createElement("span");
+      status.className = "status";
+      status.setAttribute("data-drostje-status", "");
+      if (after && after.parentNode) after.parentNode.insertBefore(status, after.nextSibling);
+      else parent.appendChild(status);
+      return status;
+    }
+
     function onSubmit(event) {
       const form = event.target;
       if (!form || form.localName !== "form" || !form.hasAttribute("data-drostje")) return;
       event.preventDefault();
       if (inFlight(form)) return;
+      const submits = Array.from(form.elements).filter(isSubmitButton);
+      const disabled = submits.filter(button => !isDisabled(button));
+      if ((submits.length && !disabled.length) || (event.submitter && isDisabled(event.submitter))) return;
       const type = form.getAttribute("data-drostje") || "submit";
       const data = serialize(form, event.submitter || null);
-      const submits = Array.from(form.elements).filter(isSubmitButton);
-      const disabled = submits.filter(button => !button.disabled);
-      let status = form.querySelector("[data-drostje-status]");
-      if (!status) {
-        status = document.createElement("span");
-        status.className = "status";
-        status.setAttribute("data-drostje-status", "");
-        const last = submits[submits.length - 1];
-        if (last && last.parentNode) last.parentNode.insertBefore(status, last.nextSibling);
-        else form.appendChild(status);
-      }
+      const status = form.querySelector("[data-drostje-status]") || createStatus(form, submits[submits.length - 1]);
       const focused = document.activeElement;
       form.setAttribute("data-drostje-state", "sending");
       form.setAttribute("aria-busy", "true");
@@ -291,13 +307,17 @@
 
     function requestSubmit(form) {
       if (inFlight(form)) return;
-      if (typeof form.requestSubmit === "function") {
+      const submits = Array.from(form.elements).filter(isSubmitButton);
+      if (submits.length) {
+        const active = document.activeElement;
+        if (submits.includes(active) && !isDisabled(active)) active.click();
+        else if (submits.length === 1 && !isDisabled(submits[0])) submits[0].click();
+        else submits.find(button => !isDisabled(button))?.focus();
+      } else if (typeof form.requestSubmit === "function") {
         form.requestSubmit();
-        return;
+      } else if (form.checkValidity()) {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       }
-      const button = Array.from(form.elements).find(el => isSubmitButton(el) && !el.disabled);
-      if (button) button.click();
-      else form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     }
 
     function findStatus(el) {
@@ -328,7 +348,7 @@
       if (marked) el.setAttribute("aria-disabled", "true");
       const locked = once ? peers.filter(peer => peer !== el && !isDisabled(peer)) : [];
       for (const peer of locked) setDisabled(peer, true);
-      const status = findStatus(el);
+      const status = findStatus(el) || createStatus(group, peers[peers.length - 1]);
       showStatus(status, "sending", "Sending\u2026");
       const progress = guard(receipt => {
         const result = outcome(receipt);
@@ -417,6 +437,74 @@
         }
         target.click();
       }
+    }
+
+    function isRange(input) {
+      return input?.localName === "input" && input.type === "range" && !isDisabled(input);
+    }
+
+    function rangeEvent(input, type) {
+      input.dispatchEvent(new Event(type, { bubbles: true }));
+    }
+
+    let drag;
+
+    function moveRange(event) {
+      if (!drag) return;
+      const { input } = drag;
+      if (!input.isConnected || !isRange(input)) {
+        drag = null;
+        return;
+      }
+      const rect = input.getBoundingClientRect();
+      if (!rect.width) return;
+      let fraction = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+      if (getComputedStyle(input).direction === "rtl") fraction = 1 - fraction;
+      const min = Number(input.min || 0);
+      const max = Number(input.max || 100);
+      if (!(max > min)) return;
+      const before = input.value;
+      input.value = String(min + fraction * (max - min));
+      if (input.value !== before) rangeEvent(input, "input");
+    }
+
+    function startRange(event) {
+      const input = event.target;
+      if (event.button !== 0 || event.defaultPrevented || !isRange(input)) return;
+      event.preventDefault();
+      input.focus();
+      drag = { input, initial: input.value };
+      moveRange(event);
+    }
+
+    function endRange(event) {
+      if (!drag || event.button !== 0) return;
+      moveRange(event);
+      const finished = drag;
+      drag = null;
+      if (finished && finished.input.value !== finished.initial) rangeEvent(finished.input, "change");
+    }
+
+    function onRangeKey(event) {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      const input = event.target;
+      if (!isRange(input)) return;
+      const key = event.key;
+      const rtl = getComputedStyle(input).direction === "rtl";
+      const delta = { ArrowRight: rtl ? -1 : 1, ArrowLeft: rtl ? 1 : -1,
+        ArrowUp: 1, ArrowDown: -1, PageUp: 10, PageDown: -10 }[key];
+      if (!delta && key !== "Home" && key !== "End") return;
+      event.preventDefault();
+      const before = input.value;
+      if (key === "Home") input.value = input.min || "0";
+      else if (key === "End") input.value = input.max || "100";
+      else if (input.step === "any") {
+        input.valueAsNumber += delta * (Number(input.max || 100) - Number(input.min || 0)) / 100;
+      } else if (delta > 0) input.stepUp(delta);
+      else input.stepDown(-delta);
+      if (input.value === before) return;
+      rangeEvent(input, "input");
+      rangeEvent(input, "change");
     }
 
     function onKeyDown(event) {
@@ -522,6 +610,11 @@
     doc.addEventListener("submit", guard(onSubmit), true);
     doc.addEventListener("click", guard(onClick), true);
     doc.addEventListener("keydown", guard(onKeyDown), true);
+    doc.addEventListener("keydown", guard(onRangeKey));
+    doc.addEventListener("mousedown", guard(startRange));
+    doc.addEventListener("mousemove", guard(moveRange));
+    doc.addEventListener("mouseup", guard(endRange));
+    window.addEventListener("blur", () => { drag = null; });
     doc.addEventListener("change", guard(onChange), true);
     doc.addEventListener("focus", guard(onFocus), true);
     doc.addEventListener("blur", guard(onBlur), true);
