@@ -252,4 +252,22 @@ DROSTJE_PHONE_SHOTS=/tmp/shots cargo test --test screens
 
 Dit schrijft per toestand een licht en donker beeld. Met `DROSTJE_QA_SCREENSHOTS` kun je ook desktoptests die screenshots ondersteunen een uitvoermap geven.
 
+### Tekst en HTML testen met een echt model
+
+Op macOS kun je dezelfde opdrachten in verschillende builds vergelijken. Bekijk eerst de prompts zonder een model te starten.
+
+```sh
+python3 tools/feedback/interaction.py command short simple report visual open question
+```
+
+Met `--live` stuur je per gekozen opdracht één prompt via je eigen Codex-installatie. Dit kan geld of quotum kosten. Je hebt ook Git en Neovim nodig. De test maakt per opdracht een tijdelijke Git-repo en een eigen gegevensmap voor DROSTJE. Hij opent de desktop buiten beeld, verstuurt de Draft via Neovim en legt het resultaat vast met de ingebouwde browser.
+
+```sh
+python3 tools/feedback/interaction.py --live command question report
+```
+
+Kies eventueel een model en denkniveau met `--model` en `--effort`. Zonder die opties gelden de standaardinstellingen van Codex. Met `--read-only` test je de modus alleen-lezen. Bij een toestemmingsvraag of onduidelijke afloop stopt de reeks. De test geeft zelf geen antwoord en verstuurt niets opnieuw.
+
+De uitvoer vermeldt voor elke opdracht de tijdelijke map met `request.json`, `report.json` en `window.png`. Vergelijk de antwoordvorm, de tijd vanaf verzending en het aantal uitvoertokens. Een afwijkende antwoordvorm geeft een foutcode. Beoordeel zelf de inhoud en de bediening. Bij `open` vraagt de prompt om herbruikbare hulp bij poortconflicten en kiest het model zelf de vorm. Controleer of de agent uit zichzelf een interactieve pagina maakt.
+
 </details>

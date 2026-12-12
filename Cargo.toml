@@ -114,6 +114,10 @@ log.workspace = true
 base64.workspace = true
 drostje-ntfy = { workspace = true, features = ["test-server"] }
 
+[[example]]
+name = "interaction_probe"
+required-features = ["runtime-qa"]
+
 [[test]]
 name = "markdown_rendering"
 harness = false
