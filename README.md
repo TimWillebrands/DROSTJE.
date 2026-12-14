@@ -6,7 +6,7 @@
 
 Zet coding agents aan het werk op je eigen repo’s. Schrijf je prompts in Neovim, volg wat er gebeurt en bekijk de wijzigingen naast het gesprek. Voor grotere klussen start je een run met de Compliance Software Factory.
 
-DROSTJE. werkt met OMP, Pi, Claude Code, Codex en OpenCode. Je gebruikt je eigen tools, accounts en rechten, op macOS of Linux.
+DROSTJE. werkt met OMP, Pi, Claude Code, Codex, OpenCode en Antigravity. Je gebruikt je eigen tools, accounts en rechten, op macOS of Linux.
 
 Een **drost** hield vroeger de boel draaiende als de baas er even niet was. Hier bepaal jij wat er moet gebeuren en houd je zicht op het werk.
 

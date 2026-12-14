@@ -109,6 +109,9 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &NewOpenCodeConversation, w, cx| {
             this.execute(Command::NewOpenCodeConversation, w, cx)
         }))
+        .on_action(cx.listener(|this, _: &NewAntigravityConversation, w, cx| {
+            this.execute(Command::NewAntigravityConversation, w, cx)
+        }))
         .on_action(cx.listener(|this, _: &NewConversationInWorktree, w, cx| {
             this.execute(Command::NewConversationInWorktree, w, cx)
         }))

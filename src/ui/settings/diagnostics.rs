@@ -27,6 +27,7 @@ pub(super) fn diagnostics_group(
         ("claude", "Claude Code"),
         ("codex", "Codex"),
         ("opencode", "OpenCode"),
+        ("agy", "Antigravity"),
         ("llama", "llama.cpp"),
         ("factory", "Factory"),
         ("azdo", "Azure DevOps (azdo)"),

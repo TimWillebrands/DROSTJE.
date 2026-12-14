@@ -132,6 +132,7 @@ fn tool_names(harness: &str, remote: bool, child: bool) -> String {
         "claude-code" => ("Claude Code tool names", "mcp__drostje__"),
         "opencode" => ("OpenCode tool names", "drostje_"),
         "codex" => ("Codex tools (drostje MCP server)", ""),
+        "antigravity" => ("Antigravity tool names", "mcp_drostje_"),
         _ => return String::new(),
     };
     let names: Vec<String> = offered_tools(remote, child)
@@ -364,6 +365,34 @@ impl BrowserToolServer {
 
 type HarnessLaunch = (Vec<std::ffi::OsString>, Vec<(&'static str, String)>);
 
+fn mcp_url(config: &BrowserToolConfig) -> String {
+    match config.parent {
+        Some(parent) => format!(
+            "{}/mcp/{}/{}/{parent}",
+            config.endpoint, config.thread, config.network_token
+        ),
+        None => format!(
+            "{}/mcp/{}/{}",
+            config.endpoint, config.thread, config.network_token
+        ),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionTools {
+    pub url: String,
+    pub instructions: String,
+}
+
+pub fn session_tools(harness: &str, config: Option<&BrowserToolConfig>) -> Option<SessionTools> {
+    let config = config?;
+    let names = tool_names(harness, config.remote, config.parent.is_some());
+    Some(SessionTools {
+        url: mcp_url(config),
+        instructions: format!("{} {names}", instructions(config.remote, config.parent)),
+    })
+}
+
 pub fn configure_harness(
     command: &mut Command,
     harness: &str,
@@ -374,16 +403,7 @@ pub fn configure_harness(
     let instructions = instructions(config.remote, config.parent);
     let child = config.parent.is_some();
     let names = tool_names(harness, config.remote, child);
-    let url = match config.parent {
-        Some(parent) => format!(
-            "{}/mcp/{}/{}/{parent}",
-            config.endpoint, config.thread, config.network_token
-        ),
-        None => format!(
-            "{}/mcp/{}/{}",
-            config.endpoint, config.thread, config.network_token
-        ),
-    };
+    let url = mcp_url(config);
     let install = || -> Result<HarnessLaunch> {
         let directory = session_dir.join("browser-tools");
         std::fs::create_dir_all(&directory).context("Create browser tool extension directory")?;
@@ -1459,7 +1479,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_and_opencode_reach_the_tools_through_streamable_http_mcp() -> Result<()> {
+    fn codex_opencode_and_antigravity_reach_the_tools_through_streamable_http_mcp() -> Result<()> {
         let directory = std::env::temp_dir().join(format!("drostje-tools-{}", Uuid::new_v4()));
         let config = BrowserToolConfig {
             endpoint: "http://127.0.0.1:4100".into(),
@@ -1527,6 +1547,29 @@ mod tests {
         assert!(instructions.contains(SUBAGENT_INSTRUCTIONS));
         assert!(instructions.contains("drostje_network and drostje_subagents."));
         assert_eq!(opencode.get_args().count(), 0);
+
+        let session = session_tools("antigravity", Some(&config)).context("Antigravity tools")?;
+        assert_eq!(session.url, url);
+        assert!(
+            session
+                .instructions
+                .starts_with(&super::instructions(false, None))
+        );
+        assert!(session.instructions.ends_with(
+            "Antigravity tool names: mcp_drostje_show_artifact, mcp_drostje_complete_artifact, mcp_drostje_browser, mcp_drostje_network and mcp_drostje_subagents."
+        ));
+        let parent = Uuid::from_u128(11);
+        let child = session_tools(
+            "antigravity",
+            Some(&BrowserToolConfig {
+                parent: Some(parent),
+                ..config.clone()
+            }),
+        )
+        .context("Antigravity Subagent tools")?;
+        assert_eq!(child.url, format!("{url}/{parent}"));
+        assert!(!child.instructions.contains("mcp_drostje_subagents"));
+        assert_eq!(session_tools("antigravity", None), None);
 
         let mut other = Command::new("cursor");
         let warning = configure_harness(&mut other, "cursor", &directory, Some(&config));

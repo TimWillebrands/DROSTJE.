@@ -1036,7 +1036,7 @@ mod subagents_tool_tests {
         smol::block_on(store.save_project(project)).unwrap();
         let missing = directory.join("missing");
         let executables: serde_json::Map<String, Value> =
-            ["omp", "pi", "claude", "codex", "opencode", "nvim"]
+            ["omp", "pi", "claude", "codex", "opencode", "agy", "nvim"]
                 .into_iter()
                 .map(|name| (name.to_owned(), json!(missing.join(name))))
                 .collect();

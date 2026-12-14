@@ -57,6 +57,9 @@ fn offered_mode_rank(harness: &str, mode: &str) -> Option<PermissionRank> {
         ("codex", "full-access") => FullAccess,
         ("opencode", "plan") => ReadOnly,
         ("opencode", "build") => Ask,
+        ("antigravity", "default" | "plan") => Ask,
+        ("antigravity", "accept-edits") => AcceptEdits,
+        ("antigravity", "auto") => Auto,
         _ => return None,
     })
 }
@@ -219,6 +222,10 @@ mod tests {
             ("codex", "full-access", FullAccess),
             ("opencode", "plan", ReadOnly),
             ("opencode", "build", Ask),
+            ("antigravity", "default", Ask),
+            ("antigravity", "plan", Ask),
+            ("antigravity", "accept-edits", AcceptEdits),
+            ("antigravity", "auto", Auto),
         ];
         for (harness, mode, rank) in table {
             assert_eq!(
@@ -227,7 +234,7 @@ mod tests {
                 "{harness} {mode}"
             );
         }
-        let ranked: usize = ["claude-code", "codex", "opencode"]
+        let ranked: usize = ["claude-code", "codex", "opencode", "antigravity"]
             .iter()
             .map(|harness| permission_modes(harness).len())
             .sum();
@@ -236,7 +243,7 @@ mod tests {
 
     #[test]
     fn harness_default_comes_from_user_config_so_it_could_be_read_only_or_anything() {
-        for harness in ["claude-code", "codex", "opencode"] {
+        for harness in ["claude-code", "codex", "opencode", "antigravity"] {
             assert_eq!(
                 permission_bounds(harness, None),
                 RankBounds::between(ReadOnly, Unranked),

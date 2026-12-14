@@ -109,3 +109,9 @@ fn codex_opens_a_thread() -> Result<()> {
 fn opencode_opens_a_session() -> Result<()> {
     exercise("opencode", executable("DROSTJE_REAL_OPENCODE")?)
 }
+
+#[test]
+#[ignore = "starts the real Antigravity ACP agent; set DROSTJE_REAL_ANTIGRAVITY"]
+fn antigravity_opens_a_session() -> Result<()> {
+    exercise("antigravity", executable("DROSTJE_REAL_ANTIGRAVITY")?)
+}

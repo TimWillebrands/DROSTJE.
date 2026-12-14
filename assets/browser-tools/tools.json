@@ -175,7 +175,7 @@
         "prompt": {"type": "string", "description": "Required for spawn: the Subagent's first message and only context. State the goal, relevant paths, constraints and what its final message must report."},
         "request_id": {"type": "string", "description": "Required for spawn: your idempotency key, 1 to 128 UTF-8 bytes. Repeat it only to retry the same spawn; it never starts a second Subagent."},
         "title": {"type": "string", "maxLength": 200, "description": "spawn: short title shown to the user; at most 200 characters."},
-        "harness": {"type": "string", "enum": ["omp", "pi", "claude-code", "codex", "opencode"], "description": "spawn: harness that runs the Subagent; defaults to yours."},
+        "harness": {"type": "string", "enum": ["omp", "pi", "claude-code", "codex", "opencode", "antigravity"], "description": "spawn: harness that runs the Subagent; defaults to yours."},
         "model": {
           "type": "object",
           "properties": {

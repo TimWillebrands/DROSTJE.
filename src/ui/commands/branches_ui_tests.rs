@@ -134,7 +134,7 @@ fn open(cx: &mut TestAppContext) -> Fixture {
             "executables",
             json!({
                 "omp": missing, "pi": missing, "claude": missing,
-                "codex": missing, "opencode": missing,
+                "codex": missing, "opencode": missing, "agy": missing,
             }),
         );
         state.select_project(project_id);

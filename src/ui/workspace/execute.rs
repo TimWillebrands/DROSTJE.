@@ -153,6 +153,7 @@ impl Workspace {
                 | Command::NewClaudeCodeConversation
                 | Command::NewCodexConversation
                 | Command::NewOpenCodeConversation
+                | Command::NewAntigravityConversation
                 | Command::NewConversationInWorktree
                 | Command::NewConversationInWorkspace
                 | Command::NewFactoryThread
@@ -668,6 +669,7 @@ impl Workspace {
             | Command::NewClaudeCodeConversation
             | Command::NewCodexConversation
             | Command::NewOpenCodeConversation
+            | Command::NewAntigravityConversation
             | Command::NewFactoryThread => {
                 let created = self.state.update(cx, |state, cx| {
                     let result = if command == Command::NewConversation {
@@ -682,6 +684,8 @@ impl Workspace {
                         state.new_conversation("codex")
                     } else if command == Command::NewOpenCodeConversation {
                         state.new_conversation("opencode")
+                    } else if command == Command::NewAntigravityConversation {
+                        state.new_conversation("antigravity")
                     } else {
                         state.new_thread(ThreadKind::Factory)
                     };

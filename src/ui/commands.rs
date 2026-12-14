@@ -32,6 +32,7 @@ gpui_kit::actions!(
         NewClaudeCodeConversation,
         NewCodexConversation,
         NewOpenCodeConversation,
+        NewAntigravityConversation,
         NewConversationInWorktree,
         NewConversationInWorkspace,
         SwitchHarness,
@@ -258,6 +259,7 @@ pub enum Command {
     NewClaudeCodeConversation,
     NewCodexConversation,
     NewOpenCodeConversation,
+    NewAntigravityConversation,
     NewConversationInWorktree,
     NewConversationInWorkspace,
     SwitchHarness,
@@ -343,7 +345,7 @@ pub enum Command {
     InsertSlashCommand,
 }
 impl Command {
-    pub const ALL: [Self; 98] = [
+    pub const ALL: [Self; 99] = [
         Self::NewSpace,
         Self::RenameSpace,
         Self::DeleteSpace,
@@ -359,6 +361,7 @@ impl Command {
         Self::NewClaudeCodeConversation,
         Self::NewCodexConversation,
         Self::NewOpenCodeConversation,
+        Self::NewAntigravityConversation,
         Self::NewConversationInWorktree,
         Self::NewConversationInWorkspace,
         Self::SwitchHarness,
@@ -461,6 +464,7 @@ impl Command {
             Self::NewClaudeCodeConversation => "New Claude Code conversation",
             Self::NewCodexConversation => "New Codex conversation",
             Self::NewOpenCodeConversation => "New OpenCode conversation",
+            Self::NewAntigravityConversation => "New Antigravity conversation",
             Self::NewConversationInWorktree => "New conversation in new worktree…",
             Self::NewConversationInWorkspace => "New conversation in workspace…",
             Self::SwitchHarness => "Switch harness…",
@@ -564,6 +568,7 @@ impl Command {
             Self::NewClaudeCodeConversation => Box::new(NewClaudeCodeConversation),
             Self::NewCodexConversation => Box::new(NewCodexConversation),
             Self::NewOpenCodeConversation => Box::new(NewOpenCodeConversation),
+            Self::NewAntigravityConversation => Box::new(NewAntigravityConversation),
             Self::NewConversationInWorktree => Box::new(NewConversationInWorktree),
             Self::NewConversationInWorkspace => Box::new(NewConversationInWorkspace),
             Self::SwitchHarness => Box::new(SwitchHarness),
@@ -697,6 +702,7 @@ impl Command {
             | Self::NewClaudeCodeConversation
             | Self::NewCodexConversation
             | Self::NewOpenCodeConversation
+            | Self::NewAntigravityConversation
             | Self::RenameProject => state.mutable_project_reason(),
             Self::PairPhone => state.pair_phone_reason(),
             Self::InstallPi if state.installing_pi => {
@@ -2231,6 +2237,13 @@ impl Render for Palette {
             .on_action(cx.listener(|this, _: &NewOpenCodeConversation, w, cx| {
                 this.run(
                     PaletteTarget::Command(Command::NewOpenCodeConversation),
+                    w,
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(|this, _: &NewAntigravityConversation, w, cx| {
+                this.run(
+                    PaletteTarget::Command(Command::NewAntigravityConversation),
                     w,
                     cx,
                 )

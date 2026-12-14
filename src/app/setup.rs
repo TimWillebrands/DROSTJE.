@@ -127,7 +127,8 @@ pub(super) fn executable_diagnostics(
     settings: &BTreeMap<String, Value>,
 ) -> BTreeMap<String, String> {
     [
-        "nvim", "omp", "pi", "claude", "codex", "opencode", "llama", "factory", "azdo", "az", "gh",
+        "nvim", "omp", "pi", "claude", "codex", "opencode", "agy", "llama", "factory", "azdo",
+        "az", "gh",
     ]
     .into_iter()
     .map(|name| {
