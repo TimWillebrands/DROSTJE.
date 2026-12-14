@@ -1,9 +1,9 @@
+mod acp;
 pub mod attachments;
 mod claude;
 mod codex;
 mod commands;
 mod omp;
-mod opencode;
 mod permission;
 mod pi;
 mod spend;
@@ -18,7 +18,14 @@ pub use permission::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, time::SystemTime};
-pub const CONVERSATION_HARNESSES: [&str; 5] = ["omp", "pi", "claude-code", "codex", "opencode"];
+pub const CONVERSATION_HARNESSES: [&str; 6] = [
+    "omp",
+    "pi",
+    "claude-code",
+    "codex",
+    "opencode",
+    "antigravity",
+];
 
 pub fn executable_name(harness: &str) -> anyhow::Result<&'static str> {
     match harness {
@@ -27,6 +34,7 @@ pub fn executable_name(harness: &str) -> anyhow::Result<&'static str> {
         "claude-code" => Ok("claude"),
         "codex" => Ok("codex"),
         "opencode" => Ok("opencode"),
+        "antigravity" => Ok("agy"),
         harness => anyhow::bail!("Unsupported conversation harness: {harness}"),
     }
 }
@@ -38,6 +46,7 @@ pub fn display_name(harness: &str) -> &str {
         "claude-code" => "Claude Code",
         "codex" => "Codex",
         "opencode" => "OpenCode",
+        "antigravity" => "Antigravity",
         harness => harness,
     }
 }
@@ -61,17 +70,26 @@ pub fn permission_modes(harness: &str) -> &'static [(&'static str, &'static str)
             ("full-access", "Full access"),
         ],
         "opencode" => &[("build", "Build"), ("plan", "Plan")],
+        "antigravity" => &[
+            ("default", "Ask"),
+            ("accept-edits", "Accept edits"),
+            ("auto", "Auto"),
+            ("plan", "Plan"),
+        ],
         _ => &[],
     }
 }
 
 pub fn reports_token_spend(harness: &str) -> bool {
-    matches!(harness, "omp" | "pi" | "claude-code" | "codex")
+    matches!(
+        harness,
+        "omp" | "pi" | "claude-code" | "codex" | "antigravity"
+    )
 }
 
 pub fn auto_permission_mode(harness: &str) -> Option<&'static str> {
     match harness {
-        "claude-code" | "codex" => Some("auto"),
+        "claude-code" | "codex" | "antigravity" => Some("auto"),
         _ => None,
     }
 }
@@ -470,7 +488,7 @@ pub async fn open(config: ConversationConfig) -> anyhow::Result<ConversationHand
         "claude-code" => claude::open(config).await,
         "omp" | "pi" => omp::open(config).await,
         "codex" => codex::open(config).await,
-        "opencode" => opencode::open(config).await,
+        "opencode" | "antigravity" => acp::open(config).await,
         harness => anyhow::bail!("Unsupported conversation harness: {harness}"),
     }
 }
@@ -486,7 +504,7 @@ pub fn submission_size(
 ) -> anyhow::Result<u64> {
     Ok(omp::submission_size(request_id, text, images)?
         .max(claude::submission_size(request_id, text, images)?)
-        .max(opencode::submission_size(text, images)?))
+        .max(acp::submission_size(text, images)?))
 }
 pub fn submission_size_for_lengths(
     request_id: Uuid,
@@ -497,7 +515,7 @@ pub fn submission_size_for_lengths(
         .max(claude::submission_size_for_lengths(
             request_id, text, images,
         )?)
-        .max(opencode::submission_size_for_lengths(text, images)?))
+        .max(acp::submission_size_for_lengths(text, images)?))
 }
 
 #[derive(Default)]
@@ -759,6 +777,8 @@ mod tests {
             }
         }
         assert_eq!(auto_permission_mode("opencode"), None);
+        assert_eq!(executable_name("antigravity").ok(), Some("agy"));
+        assert_eq!(auto_permission_mode("antigravity"), Some("auto"));
         assert!(executable_name("cursor").is_err());
     }
 

@@ -317,6 +317,11 @@ fn row_menu(
                 state,
             ))
             .item(command_item(
+                "New Antigravity conversation",
+                Command::NewAntigravityConversation,
+                state,
+            ))
+            .item(command_item(
                 Command::NewConversationInWorktree.label(),
                 Command::NewConversationInWorktree,
                 state,
@@ -592,6 +597,9 @@ impl ThreadFacts {
             ThreadKind::Conversation if thread.harness == "pi" => "Pi conversation",
             ThreadKind::Conversation if thread.harness == "codex" => "Codex conversation",
             ThreadKind::Conversation if thread.harness == "opencode" => "OpenCode conversation",
+            ThreadKind::Conversation if thread.harness == "antigravity" => {
+                "Antigravity conversation"
+            }
             ThreadKind::Conversation => "OMP conversation",
             ThreadKind::Factory => "Factory thread",
         };
@@ -900,6 +908,11 @@ fn render_list(
                                                     Command::NewOpenCodeConversation,
                                                     state,
                                                 ))
+                                                .item(command_item(
+                                                    "Antigravity",
+                                                    Command::NewAntigravityConversation,
+                                                    state,
+                                                ))
                                             }),
                                         )
                                         .child({
@@ -974,6 +987,9 @@ fn render_list(
                     }
                     ThreadKind::Conversation if thread.harness == "opencode" => {
                         Icon::new(IconName::Frame)
+                    }
+                    ThreadKind::Conversation if thread.harness == "antigravity" => {
+                        Icon::new(IconName::Star)
                     }
                     ThreadKind::Conversation => Icon::new(IconName::Bot),
                     ThreadKind::Factory => Icon::new(IconName::Cpu),
@@ -1574,6 +1590,14 @@ pub(in crate::ui) fn render(
                                     state,
                                 )
                                 .icon(IconName::Frame),
+                            )
+                            .item(
+                                command_item(
+                                    "Antigravity conversation",
+                                    Command::NewAntigravityConversation,
+                                    state,
+                                )
+                                .icon(IconName::Star),
                             )
                             .item(
                                 command_item("Factory thread", Command::NewFactoryThread, state)

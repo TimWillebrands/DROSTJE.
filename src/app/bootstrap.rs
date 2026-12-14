@@ -19,6 +19,7 @@ impl Bootstrap {
         if !snapshot.settings.contains_key("executables") {
             let value = json!({
                 "nvim": "", "omp": "", "pi": "", "claude": "", "codex": "", "opencode": "",
+                "agy": "",
                 "llama": "", "factory": ""
             });
             smol::block_on(store.set_setting("executables".into(), value.clone()))?;

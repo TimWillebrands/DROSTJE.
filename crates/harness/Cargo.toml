@@ -1,6 +1,6 @@
 [package]
 name = "drostje-harness"
-description = "Native conversation boundary: drives OMP, Pi, Claude Code, Codex and OpenCode, and stores image attachments."
+description = "Native conversation boundary: drives OMP, Pi, Claude Code, Codex, OpenCode and Antigravity, and stores image attachments."
 version.workspace = true
 edition.workspace = true
 publish = false

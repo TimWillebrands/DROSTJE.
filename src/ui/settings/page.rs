@@ -100,6 +100,7 @@ pub(super) fn settings_controls(
         ("claude", "Claude Code executable (blank: discover on PATH)"),
         ("codex", "Codex executable (blank: discover on PATH)"),
         ("opencode", "OpenCode executable (blank: discover on PATH)"),
+        ("agy", "Antigravity executable (blank: discover on PATH)"),
         (
             "llama",
             "llama.cpp executable (blank: discover automatically)",
@@ -520,6 +521,7 @@ impl SurfaceContent {
                 "claude": self.value("claude", cx),
                 "codex": self.value("codex", cx),
                 "opencode": self.value("opencode", cx),
+                "agy": self.value("agy", cx),
                 "llama": self.value("llama", cx),
                 "factory": self.value("factory", cx),
                 "azdo": self.value("azdo", cx),
@@ -649,7 +651,8 @@ impl SurfaceContent {
         let tools = fields(
             "Tools",
             &[
-                "nvim", "omp", "pi", "claude", "codex", "opencode", "llama", "factory", "azdo", "az", "gh",
+                "nvim", "omp", "pi", "claude", "codex", "opencode", "agy", "llama", "factory", "azdo",
+                "az", "gh",
             ],
         )
         .description(

@@ -18,6 +18,67 @@ const TRANSCRIPT: &str = "conversation.jsonl";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const COMMANDS_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_ID_BOUND: usize = 64;
+const TOOL_SERVER: &str = "drostje";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Agent {
+    OpenCode,
+    Antigravity,
+}
+
+impl Agent {
+    fn of(harness: &str) -> Result<Self> {
+        match harness {
+            "opencode" => Ok(Self::OpenCode),
+            "antigravity" => Ok(Self::Antigravity),
+            harness => bail!("Unsupported conversation harness: {harness}"),
+        }
+    }
+
+    fn harness(self) -> &'static str {
+        match self {
+            Self::OpenCode => "opencode",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OpenCode => "OpenCode",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+
+    fn replaces_the_running_prompt(self) -> bool {
+        self == Self::Antigravity
+    }
+
+    fn provider_of_a_bare_model(self, id: &str) -> &str {
+        match self {
+            Self::OpenCode => id,
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    fn reports_spend(self) -> bool {
+        self == Self::Antigravity
+    }
+
+    fn auto_mode(self) -> Option<&'static str> {
+        crate::auto_permission_mode(self.harness())
+    }
+
+    fn sign_in_hint(self, code: Option<i64>) -> &'static str {
+        match (self, code) {
+            (Self::Antigravity, Some(AUTH_REQUIRED)) => {
+                ". Sign in with `agy login` in a terminal, then retry"
+            }
+            _ => "",
+        }
+    }
+}
+
+const AUTH_REQUIRED: i64 = -32000;
 
 fn prompt_frame(session: &str, prompt: Vec<Value>, id: u64) -> Value {
     json!({"jsonrpc":"2.0","id":id,"method":"session/prompt",
@@ -55,19 +116,19 @@ pub(super) fn submission_size(text: &str, images: &[ImageAttachment]) -> Result<
     submission_size_for_lengths(text, &lengths)
 }
 
-fn saved_session(reference: &str, cwd: &Path) -> Result<String> {
-    let saved: Value = serde_json::from_str(reference).context(
-        "Invalid saved OpenCode session reference; create a new conversation explicitly",
-    )?;
+fn saved_session(label: &str, reference: &str, cwd: &Path) -> Result<String> {
+    let saved: Value = serde_json::from_str(reference).with_context(|| {
+        format!("Invalid saved {label} session reference; create a new conversation explicitly")
+    })?;
     ensure!(
         saved["cwd"].as_str() == cwd.to_str(),
-        "Saved OpenCode session belongs to a different project"
+        "Saved {label} session belongs to a different project"
     );
     saved["session"]
         .as_str()
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
-        .context("Saved OpenCode session ID is missing")
+        .with_context(|| format!("Saved {label} session ID is missing"))
 }
 
 fn session_reference(session: &str, cwd: &Path) -> Result<String> {
@@ -76,22 +137,19 @@ fn session_reference(session: &str, cwd: &Path) -> Result<String> {
     )?)
 }
 
-fn prepare(config: &mut ConversationConfig) -> Result<(StdioChild, Option<String>)> {
-    ensure!(
-        config.harness == "opencode",
-        "Unsupported conversation harness: {}",
-        config.harness
-    );
+fn prepare(config: &mut ConversationConfig) -> Result<(Agent, StdioChild, Option<String>)> {
+    let agent = Agent::of(&config.harness)?;
+    let label = agent.label();
     config.cwd = fs::canonicalize(&config.cwd).context("Project root is unavailable")?;
     ensure!(config.cwd.is_dir(), "Project root is not a directory");
     fs::create_dir_all(&config.session_dir)?;
     config.session_dir = fs::canonicalize(&config.session_dir)?;
     if let Some(mode) = &config.permission_mode {
         ensure!(
-            permission_modes("opencode")
+            permission_modes(agent.harness())
                 .iter()
                 .any(|(value, _)| value == mode),
-            "Unsupported OpenCode mode: {mode}"
+            "Unsupported {label} mode: {mode}"
         );
     }
     let mut command = Command::new(&config.executable);
@@ -99,27 +157,30 @@ fn prepare(config: &mut ConversationConfig) -> Result<(StdioChild, Option<String
         command.env_remove(key);
     }
     command.arg("acp").current_dir(&config.cwd);
-    let warning = drostje_browser_tools::configure_harness(
-        &mut command,
-        "opencode",
-        &config.session_dir,
-        config.browser_tools.as_ref(),
-    );
-    let child = StdioChild::spawn(command, "OpenCode", FRAME)?;
-    Ok((child, warning))
+    let warning = match agent {
+        Agent::OpenCode => drostje_browser_tools::configure_harness(
+            &mut command,
+            agent.harness(),
+            &config.session_dir,
+            config.browser_tools.as_ref(),
+        ),
+        Agent::Antigravity => None,
+    };
+    let child = StdioChild::spawn(command, label, FRAME)?;
+    Ok((agent, child, warning))
 }
 
 pub(super) async fn open(mut config: ConversationConfig) -> Result<ConversationHandle> {
     let (commands, input) = async_channel::bounded(64);
     let (output, events) = async_channel::bounded(128);
     smol::unblock(move || -> Result<()> {
-        let (child, warning) = prepare(&mut config)?;
-        let mut actor = Actor::new(config, child, input, output)?;
+        let (agent, child, warning) = prepare(&mut config)?;
+        let mut actor = Actor::new(agent, config, child, input, output)?;
         if let Some(text) = warning {
             actor.notice("warning", text);
         }
         std::thread::Builder::new()
-            .name("drostje-opencode".into())
+            .name(format!("drostje-{}", agent.harness()))
             .spawn(move || {
                 let mut actor = actor;
                 if let Err(error) = actor.run() {
@@ -132,7 +193,7 @@ pub(super) async fn open(mut config: ConversationConfig) -> Result<ConversationH
                     }
                 }
             })
-            .context("Start OpenCode actor")?;
+            .with_context(|| format!("Start {} actor", agent.label()))?;
         Ok(())
     })
     .await?;
@@ -146,6 +207,7 @@ enum Pending {
     LoadSession,
     Setup,
     SelectModel(ModelKey),
+    AutoMode,
     Prompt(Uuid),
 }
 
@@ -179,6 +241,8 @@ struct Permission {
 
 #[derive(Clone, Debug, Default)]
 struct ToolState {
+    native: String,
+    kind: String,
     name: String,
     intent: Option<String>,
     input: Value,
@@ -276,11 +340,17 @@ fn read_transcript(path: &Path) -> Result<Vec<Value>> {
     };
     BufReader::new(file)
         .lines()
-        .map(|line| serde_json::from_str(&line?).context("Malformed saved OpenCode transcript"))
+        .map(|line| serde_json::from_str(&line?).context("Malformed saved conversation transcript"))
         .collect()
 }
 
 struct Actor {
+    agent: Agent,
+    label: &'static str,
+    session_tools: Option<drostje_browser_tools::SessionTools>,
+    spend: crate::spend::RunningTotal,
+    settled_spend: Option<TokenSpend>,
+    prompt_spend: Option<TokenSpend>,
     config: ConversationConfig,
     child: StdioChild,
     commands: Commands,
@@ -317,6 +387,7 @@ struct Actor {
 
 impl Actor {
     fn new(
+        agent: Agent,
         config: ConversationConfig,
         child: StdioChild,
         commands: async_channel::Receiver<ConversationCommand>,
@@ -331,8 +402,20 @@ impl Actor {
             .create(true)
             .append(true)
             .open(&path)
-            .context("Open OpenCode transcript")?;
+            .with_context(|| format!("Open {} transcript", agent.label()))?;
+        let session_tools = match agent {
+            Agent::OpenCode => None,
+            Agent::Antigravity => {
+                drostje_browser_tools::session_tools(agent.harness(), config.browser_tools.as_ref())
+            }
+        };
         Ok(Self {
+            agent,
+            label: agent.label(),
+            session_tools,
+            spend: crate::spend::RunningTotal::new(false),
+            settled_spend: None,
+            prompt_spend: None,
             config,
             child,
             commands: Commands::new(commands)?,
@@ -421,7 +504,9 @@ impl Actor {
     }
 
     fn session_id(&self) -> Result<String> {
-        self.session.clone().context("OpenCode session is not open")
+        self.session
+            .clone()
+            .with_context(|| format!("{} session is not open", self.label))
     }
 
     fn run(&mut self) -> Result<()> {
@@ -451,7 +536,8 @@ impl Actor {
             }
             ensure!(
                 self.events.len() < 512,
-                "Conversation display stopped consuming OpenCode events"
+                "Conversation display stopped consuming {} events",
+                self.label
             );
             for _ in 0..16 {
                 match self.commands.recv() {
@@ -464,9 +550,10 @@ impl Actor {
                 }
             }
             if self.closing {
-                self.stop_peer(PeerDeliveryOutcome::Unknown(
-                    "OpenCode closed before confirming the peer context".into(),
-                ));
+                self.stop_peer(PeerDeliveryOutcome::Unknown(format!(
+                    "{} closed before confirming the peer context",
+                    self.label
+                )));
                 self.settle_all(TurnOutcome::Unknown);
                 self.state(ConversationState::Disconnected);
                 return Ok(());
@@ -474,7 +561,8 @@ impl Actor {
             self.child.flush()?;
             ensure!(
                 self.phase == Phase::Ready || Instant::now() < self.startup_deadline,
-                "OpenCode did not open a session within 60 seconds"
+                "{} did not open a session within 60 seconds",
+                self.label
             );
             if !self.commands_listed
                 && self
@@ -482,9 +570,10 @@ impl Actor {
                     .is_some_and(|deadline| Instant::now() >= deadline)
             {
                 self.commands_deadline = None;
-                self.emit(ConversationEvent::CommandsUnavailable(
-                    "OpenCode did not list its commands".into(),
-                ));
+                self.emit(ConversationEvent::CommandsUnavailable(format!(
+                    "{} did not list its commands",
+                    self.label
+                )));
             }
             for _ in 0..64 {
                 if self.closing || self.events.len() >= 256 {
@@ -500,7 +589,7 @@ impl Actor {
                 continue;
             }
             if let Some(status) = self.child.exited()? {
-                bail!("OpenCode process exited: {status}");
+                bail!("{} process exited: {status}", self.label);
             }
             if let Some(text) = self.child.read_stderr()? {
                 self.notice("diagnostic", text);
@@ -515,7 +604,10 @@ impl Actor {
             if let ConversationCommand::DeliverPeer(delivery) = command {
                 self.emit(ConversationEvent::PeerDelivery {
                     attempt: delivery.attempt,
-                    outcome: PeerDeliveryOutcome::Rejected("OpenCode runtime is closing".into()),
+                    outcome: PeerDeliveryOutcome::Rejected(format!(
+                        "{} runtime is closing",
+                        self.label
+                    )),
                 });
             }
             return Ok(());
@@ -540,11 +632,13 @@ impl Actor {
                 let result = (|| -> Result<()> {
                     ensure!(
                         self.phase == Phase::Ready,
-                        "OpenCode has not opened its session yet"
+                        "{} has not opened its session yet",
+                        self.label
                     );
                     ensure!(
                         self.user.is_none() && self.peer.is_none(),
-                        "Model selection requires an idle OpenCode conversation"
+                        "Model selection requires an idle {} conversation",
+                        self.label
                     );
                     let session = self.session_id()?;
                     self.request(
@@ -578,16 +672,35 @@ impl Actor {
                 let Some(permission) = self.permissions.get(&request_id) else {
                     return Ok(());
                 };
-                let Some(outcome) = permission_outcome(&permission.options, &answer) else {
-                    self.notice("error", "OpenCode request does not accept that answer");
+                let auto = matches!(answer, UserAnswer::PermissionAuto)
+                    && self.agent.auto_mode().is_some();
+                let chosen = if auto {
+                    UserAnswer::Confirmed(true)
+                } else {
+                    answer
+                };
+                let Some(outcome) = permission_outcome(&permission.options, &chosen) else {
+                    self.notice(
+                        "error",
+                        format!("{} request does not accept that answer", self.label),
+                    );
                     return Ok(());
                 };
                 if let Some(permission) = self.permissions.remove(&request_id) {
                     self.respond(permission.rpc, json!({ "outcome": outcome }))?;
                 }
+                if auto {
+                    self.switch_to_auto(&request_id)?;
+                }
                 self.emit(ConversationEvent::UserRequestDismissed { request_id });
                 if self.permissions.is_empty() && !self.interrupting {
-                    self.state(ConversationState::Running);
+                    let running =
+                        self.user.is_some() || self.peer.as_ref().is_some_and(|peer| peer.started);
+                    self.state(if running {
+                        ConversationState::Running
+                    } else {
+                        ConversationState::Ready
+                    });
                 }
             }
             ConversationCommand::Submit {
@@ -614,7 +727,8 @@ impl Actor {
     ) -> Result<()> {
         ensure!(
             self.phase == Phase::Ready,
-            "OpenCode has not opened its session yet"
+            "{} has not opened its session yet",
+            self.label
         );
         ensure!(
             self.user.is_none() && self.peer.is_none(),
@@ -626,7 +740,8 @@ impl Actor {
         );
         ensure!(
             images.is_empty() || self.image_input,
-            "OpenCode does not accept image prompts"
+            "{} does not accept image prompts",
+            self.label
         );
         ensure!(
             submission_size(&text, &images)? <= FRAME as u64,
@@ -683,11 +798,13 @@ impl Actor {
     fn deliver_peer(&mut self, delivery: PeerDelivery) -> Result<()> {
         ensure!(
             self.phase == Phase::Ready,
-            "OpenCode has not opened its session yet"
+            "{} has not opened its session yet",
+            self.label
         );
         ensure!(
             self.permissions.is_empty() && !self.interrupting,
-            "OpenCode peer delivery is blocked by a pending request or interrupt"
+            "{} peer delivery is blocked by a pending request or interrupt",
+            self.label
         );
         ensure!(
             self.peer.is_none(),
@@ -701,7 +818,11 @@ impl Actor {
             !delivery.messages.is_empty() && delivery.messages.len() <= 128,
             "Invalid peer delivery message count"
         );
-        ensure!(self.child.is_running(), "OpenCode runtime has stopped");
+        ensure!(
+            self.child.is_running(),
+            "{} runtime has stopped",
+            self.label
+        );
         let text = super::peer_context(&delivery.messages)?;
         let session = self.session_id()?;
         let id = self.next_id;
@@ -817,9 +938,10 @@ impl Actor {
     }
 
     fn disconnect(&mut self, message: String) {
-        self.stop_peer(PeerDeliveryOutcome::Unknown(
-            "OpenCode disconnected before confirming the peer context".into(),
-        ));
+        self.stop_peer(PeerDeliveryOutcome::Unknown(format!(
+            "{} disconnected before confirming the peer context",
+            self.label
+        )));
         self.settle_all(TurnOutcome::Unknown);
         self.state(ConversationState::Failed);
         self.emit(ConversationEvent::Failed {
@@ -885,7 +1007,7 @@ impl Actor {
     }
 
     fn models(&self) -> Vec<ModelChoice> {
-        parse_models(&self.config_options, self.image_input)
+        parse_models(self.agent, &self.config_options, self.image_input)
     }
 
     fn report_ready(&mut self) -> Result<()> {
@@ -908,9 +1030,30 @@ impl Actor {
         Ok(())
     }
 
-    fn session_opened(&mut self, result: &Value) -> Result<()> {
+    fn session_params(&self) -> Value {
+        let mut params = json!({"cwd": self.config.cwd, "mcpServers": []});
+        if let Some(tools) = &self.session_tools {
+            params["mcpServers"] =
+                json!([{"type":"http","name":TOOL_SERVER,"url":tools.url,"headers":[]}]);
+            params["_meta"] = json!({"antigravity":{
+                "systemPrompt":{"append":tools.instructions},
+                "eagerMcpServers":[TOOL_SERVER],
+            }});
+        }
+        params
+    }
+
+    fn session_opened(&mut self, result: &Value, fresh: bool) -> Result<()> {
         if let Some(id) = result["sessionId"].as_str() {
             self.session = Some(id.to_owned());
+        }
+        if self.agent.reports_spend() {
+            self.spend = crate::spend::RunningTotal::new(fresh);
+            self.settled_spend = None;
+            self.prompt_spend = None;
+            if let Some(spend) = self.spend.current() {
+                self.emit(ConversationEvent::UsageUpdated(spend));
+            }
         }
         let session = self.session_id()?;
         self.session_ref = session_reference(&session, &self.config.cwd)?;
@@ -935,7 +1078,10 @@ impl Actor {
             let Some(option) = option else {
                 self.notice(
                     "warning",
-                    format!("OpenCode does not offer a {config_id} setting here; using its default instead of {wanted}"),
+                    format!(
+                        "{} does not offer a {config_id} setting here; using its default instead of {wanted}",
+                        self.label
+                    ),
                 );
                 continue;
             };
@@ -946,16 +1092,18 @@ impl Actor {
                 self.notice(
                     "warning",
                     format!(
-                        "OpenCode does not offer {config_id} {wanted}; using {}",
+                        "{} does not offer {config_id} {wanted}; using {}",
+                        self.label,
                         option["currentValue"].as_str().unwrap_or("its default")
                     ),
                 );
                 continue;
             }
             let session = self.session_id()?;
+            let option_id = option["id"].as_str().unwrap_or(config_id);
             self.request(
                 "session/set_config_option",
-                json!({"sessionId":session,"configId":config_id,"value":wanted}),
+                json!({"sessionId":session,"configId":option_id,"value":wanted}),
                 Pending::Setup,
             )?;
             return Ok(());
@@ -976,7 +1124,7 @@ impl Actor {
             (None, Some(id)) => {
                 let Some(id) = id.as_u64() else {
                     self.emit(ConversationEvent::Diagnostic {
-                        label: "Uncorrelated OpenCode response".into(),
+                        label: format!("Uncorrelated {} response", self.label),
                         raw: frame,
                     });
                     return Ok(());
@@ -985,7 +1133,7 @@ impl Actor {
             }
             (None, None) => {
                 self.emit(ConversationEvent::Diagnostic {
-                    label: "OpenCode frame".into(),
+                    label: format!("{} frame", self.label),
                     raw: frame,
                 });
                 Ok(())
@@ -996,22 +1144,24 @@ impl Actor {
     fn response(&mut self, id: u64, frame: Value) -> Result<()> {
         let Some(purpose) = self.pending.remove(&id) else {
             self.emit(ConversationEvent::Diagnostic {
-                label: "Uncorrelated OpenCode response".into(),
+                label: format!("Uncorrelated {} response", self.label),
                 raw: frame,
             });
             return Ok(());
         };
+        let label = self.label;
         let error = frame.get("error").map(|error| {
-            error["message"]
-                .as_str()
-                .unwrap_or("OpenCode rejected the request")
-                .to_owned()
+            format!(
+                "{}{}",
+                error["message"].as_str().unwrap_or("request rejected"),
+                self.agent.sign_in_hint(error["code"].as_i64())
+            )
         });
         let result = &frame["result"];
         match purpose {
             Pending::Initialize => {
                 if let Some(error) = error {
-                    bail!("OpenCode initialize failed: {error}");
+                    bail!("{label} initialize failed: {error}");
                 }
                 self.image_input =
                     result["agentCapabilities"]["promptCapabilities"]["image"] == true;
@@ -1020,34 +1170,28 @@ impl Actor {
                     .config
                     .session_ref
                     .clone()
-                    .map(|reference| saved_session(&reference, &self.config.cwd))
+                    .map(|reference| saved_session(label, &reference, &self.config.cwd))
                     .transpose()?;
-                let cwd = self.config.cwd.clone();
                 match saved {
                     Some(session) => {
                         ensure!(
                             result["agentCapabilities"]["loadSession"] == true,
-                            "This OpenCode cannot reopen saved sessions"
+                            "This {label} cannot reopen saved sessions"
                         );
                         self.session = Some(session.clone());
                         self.replaying = true;
-                        self.request(
-                            "session/load",
-                            json!({"sessionId":session,"cwd":cwd,"mcpServers":[]}),
-                            Pending::LoadSession,
-                        )?;
+                        let mut params = self.session_params();
+                        params["sessionId"] = json!(session);
+                        self.request("session/load", params, Pending::LoadSession)?;
                     }
                     None => {
-                        self.request(
-                            "session/new",
-                            json!({"cwd":cwd,"mcpServers":[]}),
-                            Pending::NewSession,
-                        )?;
+                        let params = self.session_params();
+                        self.request("session/new", params, Pending::NewSession)?;
                     }
                 }
             }
             Pending::LoadSession => match error {
-                None => self.session_opened(result)?,
+                None => self.session_opened(result, false)?,
                 Some(error) if self.config.allow_empty_session => {
                     self.replaying = false;
                     self.messages.clear();
@@ -1056,36 +1200,32 @@ impl Actor {
                     self.session = None;
                     self.notice(
                         "warning",
-                        format!("OpenCode could not reopen the saved session ({error}); started a new session for this unsent Draft"),
+                        format!("{label} could not reopen the saved session ({error}); started a new session for this unsent Draft"),
                     );
-                    let cwd = self.config.cwd.clone();
-                    self.request(
-                        "session/new",
-                        json!({"cwd":cwd,"mcpServers":[]}),
-                        Pending::NewSession,
-                    )?;
+                    let params = self.session_params();
+                    self.request("session/new", params, Pending::NewSession)?;
                 }
                 Some(error) => bail!(
-                    "OpenCode could not reopen the saved session: {error}. Start a new conversation explicitly."
+                    "{label} could not reopen the saved session: {error}. Start a new conversation explicitly."
                 ),
             },
             Pending::NewSession => {
                 if let Some(error) = error {
-                    bail!("OpenCode could not start a session: {error}");
+                    bail!("{label} could not start a session: {error}");
                 }
                 ensure!(
                     result["sessionId"]
                         .as_str()
                         .is_some_and(|id| !id.is_empty()),
-                    "OpenCode session/new omitted its session ID"
+                    "{label} session/new omitted its session ID"
                 );
-                self.session_opened(result)?;
+                self.session_opened(result, true)?;
             }
             Pending::Setup => {
                 match error {
                     Some(error) => self.notice(
                         "warning",
-                        format!("OpenCode did not apply a saved setting: {error}"),
+                        format!("{label} did not apply a saved setting: {error}"),
                     ),
                     None => self.update_options(result["configOptions"].clone()),
                 }
@@ -1094,7 +1234,7 @@ impl Actor {
             Pending::SelectModel(model) => match error {
                 Some(error) => self.emit(ConversationEvent::Failed {
                     request_id: None,
-                    message: format!("OpenCode did not switch to {}: {error}", model.id),
+                    message: format!("{label} did not switch to {}: {error}", model.id),
                 }),
                 None => {
                     self.update_options(result["configOptions"].clone());
@@ -1107,8 +1247,84 @@ impl Actor {
                     });
                 }
             },
+            Pending::AutoMode => match error {
+                Some(error) => self.notice(
+                    "warning",
+                    format!("{label} did not switch to its auto mode: {error}"),
+                ),
+                None => self.update_options(result["configOptions"].clone()),
+            },
             Pending::Prompt(owner) => self.prompt_settled(id, owner, error, result)?,
         }
+        Ok(())
+    }
+
+    fn report_spend(&mut self) {
+        let total = match (self.settled_spend, self.prompt_spend) {
+            (Some(settled), Some(prompt)) => settled.plus(prompt),
+            (Some(spend), None) | (None, Some(spend)) => spend,
+            (None, None) => return,
+        };
+        if let Some(spend) = self.spend.observe(total) {
+            self.emit(ConversationEvent::UsageUpdated(spend));
+        }
+    }
+
+    fn settle_prompt_spend(&mut self, usage: &Value) {
+        if !self.agent.reports_spend() {
+            return;
+        }
+        let Some(spend) = parse_spend(usage).or(self.prompt_spend) else {
+            return;
+        };
+        self.prompt_spend = None;
+        self.settled_spend = Some(match self.settled_spend {
+            Some(settled) => settled.plus(spend),
+            None => spend,
+        });
+        self.report_spend();
+    }
+
+    fn switch_to_auto(&mut self, answered: &str) -> Result<()> {
+        let Some(auto) = self.agent.auto_mode() else {
+            return Ok(());
+        };
+        let others: Vec<String> = self
+            .permissions
+            .keys()
+            .filter(|id| id.as_str() != answered)
+            .cloned()
+            .collect();
+        for request_id in others {
+            let Some(outcome) = self
+                .permissions
+                .get(&request_id)
+                .and_then(|other| permission_outcome(&other.options, &UserAnswer::Confirmed(true)))
+            else {
+                continue;
+            };
+            if let Some(other) = self.permissions.remove(&request_id) {
+                self.respond(other.rpc, json!({ "outcome": outcome }))?;
+                self.emit(ConversationEvent::UserRequestDismissed { request_id });
+            }
+        }
+        let Some(option) = config_option(&self.config_options, "mode").cloned() else {
+            self.notice(
+                "warning",
+                format!("{} does not offer a mode setting here", self.label),
+            );
+            return Ok(());
+        };
+        if option["currentValue"].as_str() == Some(auto) {
+            return Ok(());
+        }
+        let session = self.session_id()?;
+        let option_id = option["id"].as_str().unwrap_or("mode");
+        self.request(
+            "session/set_config_option",
+            json!({"sessionId":session,"configId":option_id,"value":auto}),
+            Pending::AutoMode,
+        )?;
         Ok(())
     }
 
@@ -1125,9 +1341,34 @@ impl Actor {
         error: Option<String>,
         result: &Value,
     ) -> Result<()> {
+        let label = self.label;
         let stop = result["stopReason"].as_str().unwrap_or("");
         if let Some(text) = stop_notice(stop) {
-            self.notice("warning", text);
+            self.notice("warning", format!("{label} {text}"));
+        }
+        self.settle_prompt_spend(&result["usage"]);
+        if error.is_none()
+            && stop != "cancelled"
+            && self.agent.replaces_the_running_prompt()
+            && let Some(user) = self
+                .user
+                .as_mut()
+                .filter(|user| user.rpc == rpc && user.id == owner)
+            && let Some(peer) = self.peer.take_if(|peer| !peer.turn)
+        {
+            user.rpc = peer.rpc;
+            let user_id = user.id;
+            if !user.accepted {
+                user.accepted = true;
+                self.emit(ConversationEvent::SubmissionAccepted {
+                    request_id: user_id,
+                });
+            }
+            self.pending.insert(peer.rpc, Pending::Prompt(user_id));
+            self.peer = Some(peer);
+            self.accept_peer();
+            self.peer = None;
+            return Ok(());
         }
         if let Some(user) = self
             .user
@@ -1137,7 +1378,7 @@ impl Actor {
                 Some(error) if !user.accepted => {
                     self.emit(ConversationEvent::Failed {
                         request_id: Some(user.id),
-                        message: format!("OpenCode rejected the prompt: {error}"),
+                        message: format!("{label} rejected the prompt: {error}"),
                     });
                 }
                 _ => {
@@ -1147,7 +1388,7 @@ impl Actor {
                         });
                     }
                     if let Some(error) = &error {
-                        self.notice("error", format!("OpenCode turn failed: {error}"));
+                        self.notice("error", format!("{label} turn failed: {error}"));
                     }
                     let outcome = match &error {
                         Some(_) => TurnOutcome::Failed,
@@ -1177,21 +1418,21 @@ impl Actor {
                     self.emit(ConversationEvent::PeerDelivery {
                         attempt,
                         outcome: PeerDeliveryOutcome::Rejected(format!(
-                            "OpenCode rejected the peer context: {error}"
+                            "{label} rejected the peer context: {error}"
                         )),
                     });
                 }
                 _ if stop == "cancelled" && !accepted => {
-                    self.stop_peer(PeerDeliveryOutcome::Unknown(
-                        "Interrupted before OpenCode confirmed the peer context".into(),
-                    ));
+                    self.stop_peer(PeerDeliveryOutcome::Unknown(format!(
+                        "Interrupted before {label} confirmed the peer context"
+                    )));
                 }
                 _ => {
                     self.start_peer();
                     self.accept_peer();
                     if let Some(peer) = self.peer.take().filter(|peer| peer.turn) {
                         if let Some(error) = &error {
-                            self.notice("error", format!("OpenCode peer turn failed: {error}"));
+                            self.notice("error", format!("{label} peer turn failed: {error}"));
                         }
                         let outcome = match &error {
                             Some(_) => TurnOutcome::Failed,
@@ -1206,7 +1447,7 @@ impl Actor {
             }
         } else {
             self.emit(ConversationEvent::Diagnostic {
-                label: "Uncorrelated OpenCode prompt answer".into(),
+                label: format!("Uncorrelated {label} prompt answer"),
                 raw: result.clone(),
             });
         }
@@ -1226,14 +1467,19 @@ impl Actor {
             && frame["params"]["sessionId"].as_str() == self.session.as_deref()
         {
             let request_id = format!(
-                "opencode-permission-{}",
+                "{}-permission-{}",
+                self.agent.harness(),
                 id.as_str().map_or_else(|| id.to_string(), str::to_owned)
             );
-            let (request, options) = permission_request(request_id.clone(), &frame["params"]);
+            let (request, options) =
+                permission_request(self.agent, request_id.clone(), &frame["params"]);
             if options.is_empty() {
                 self.notice(
                     "warning",
-                    "Declined an OpenCode permission request without options",
+                    format!(
+                        "Declined a permission request without options from {}",
+                        self.label
+                    ),
                 );
                 return self.respond(id, json!({"outcome":{"outcome":"cancelled"}}));
             }
@@ -1245,7 +1491,7 @@ impl Actor {
             return Ok(());
         }
         self.emit(ConversationEvent::Diagnostic {
-            label: format!("Unsupported OpenCode request {method}"),
+            label: format!("Unsupported {} request {method}", self.label),
             raw: frame,
         });
         self.child.queue(&json!({"jsonrpc":"2.0","id":id,
@@ -1256,7 +1502,7 @@ impl Actor {
         let params = &frame["params"];
         if method != "session/update" || params["sessionId"].as_str() != self.session.as_deref() {
             self.emit(ConversationEvent::Diagnostic {
-                label: format!("OpenCode {method}"),
+                label: format!("{} {method}", self.label),
                 raw: frame,
             });
             return Ok(());
@@ -1298,7 +1544,15 @@ impl Actor {
                         max_tokens: size,
                     }));
                 }
+                if self.agent.reports_spend()
+                    && !self.replaying
+                    && let Some(spend) = parse_spend(&update["_meta"]["antigravity"]["turnUsage"])
+                {
+                    self.prompt_spend = Some(spend);
+                    self.report_spend();
+                }
             }
+            "current_mode_update" => {}
             "available_commands_update" => {
                 self.commands_listed = true;
                 self.commands_deadline = None;
@@ -1327,7 +1581,7 @@ impl Actor {
                 }
             }
             _ => self.emit(ConversationEvent::Diagnostic {
-                label: format!("OpenCode {kind} update"),
+                label: format!("{} {kind} update", self.label),
                 raw: frame,
             }),
         }
@@ -1339,7 +1593,7 @@ impl Actor {
             Some(message) if message.role == role && message.tool_call_id.is_none() => {
                 message.id.clone()
             }
-            _ => format!("opencode-{role}-{}", self.messages.len()),
+            _ => format!("{}-{role}-{}", self.agent.harness(), self.messages.len()),
         }
     }
 
@@ -1391,10 +1645,10 @@ impl Actor {
         let id = update["toolCallId"]
             .as_str()
             .filter(|id| !id.is_empty())
-            .context("OpenCode tool update omitted its toolCallId")?
+            .with_context(|| format!("{} tool update omitted its toolCallId", self.label))?
             .to_owned();
         let mut tool = self.tools.remove(&id).unwrap_or_default();
-        merge_tool(&mut tool, update);
+        merge_tool(self.agent, &mut tool, update);
         let directory = self.config.session_dir.clone();
         if let Some(content) = update["content"].as_array() {
             let blocks = tool_content(content, &directory, &mut self.images);
@@ -1403,7 +1657,9 @@ impl Actor {
             }
         }
         if tool.result.is_empty()
-            && let Some(output) = update["rawOutput"]["output"].as_str()
+            && let Some(output) = update["rawOutput"]["output"]
+                .as_str()
+                .or_else(|| update["rawOutput"].as_str())
         {
             tool.result = vec![ContentBlock::Text(output.to_owned())];
         }
@@ -1450,7 +1706,65 @@ fn append_block(content: &mut Vec<ContentBlock>, block: ContentBlock) {
     }
 }
 
-fn merge_tool(tool: &mut ToolState, update: &Value) {
+fn merge_tool(agent: Agent, tool: &mut ToolState, update: &Value) {
+    match agent {
+        Agent::OpenCode => merge_opencode_tool(tool, update),
+        Agent::Antigravity => merge_antigravity_tool(tool, update),
+    }
+    if let Some(status) = update["status"].as_str() {
+        tool.status = status.to_owned();
+    }
+    tool.raw = update.clone();
+}
+
+fn merge_antigravity_tool(tool: &mut ToolState, update: &Value) {
+    if let Some(native) = update["name"].as_str().filter(|name| !name.is_empty()) {
+        tool.native = native.to_owned();
+    }
+    if let Some(kind) = update["kind"].as_str().filter(|kind| !kind.is_empty()) {
+        tool.kind = kind.to_owned();
+    }
+    tool.name = match (tool.kind.as_str(), tool.native.as_str()) {
+        ("execute", _) => "bash",
+        ("read", _) => "read",
+        ("edit", native) if native.starts_with("write") => "write",
+        ("edit", _) => "edit",
+        ("", "") => "tool",
+        (kind, "") => kind,
+        (_, native) => native,
+    }
+    .to_owned();
+    if let Some(input) = update.get("rawInput").filter(|input| input.is_object()) {
+        let mut input = input.clone();
+        if let Some(summary) = input["toolSummary"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+        {
+            tool.intent = Some(summary.to_owned());
+        }
+        if let Some(fields) = input.as_object_mut() {
+            fields.remove("toolSummary");
+        }
+        for (native, shown) in [("CommandLine", "command"), ("Path", "path")] {
+            if input.get(shown).is_none()
+                && let Some(value) = input.get(native).cloned()
+            {
+                input[shown] = value;
+            }
+        }
+        if input.get("path").is_none()
+            && let Some(path) = update["locations"][0]["path"].as_str()
+        {
+            input["path"] = json!(path);
+        }
+        tool.input = input;
+    }
+    if let Some(exit) = update["rawOutput"]["exit_code"].as_i64() {
+        tool.exit_code = Some(exit);
+    }
+}
+
+fn merge_opencode_tool(tool: &mut ToolState, update: &Value) {
     if let Some(title) = update["title"].as_str().filter(|title| !title.is_empty()) {
         if tool.name.is_empty() {
             tool.name = title.to_ascii_lowercase();
@@ -1464,13 +1778,24 @@ fn merge_tool(tool: &mut ToolState, update: &Value) {
     if let Some(input) = update.get("rawInput").filter(|input| input.is_object()) {
         tool.input = normalize_input(input);
     }
-    if let Some(status) = update["status"].as_str() {
-        tool.status = status.to_owned();
-    }
     if let Some(exit) = update["rawOutput"]["metadata"]["exit"].as_i64() {
         tool.exit_code = Some(exit);
     }
-    tool.raw = update.clone();
+}
+
+fn parse_spend(usage: &Value) -> Option<TokenSpend> {
+    let field = |key: &str| usage[key].as_u64();
+    let cache_read = field("cachedReadTokens");
+    let cache_write = field("cachedWriteTokens");
+    Some(TokenSpend {
+        input: field("inputTokens")?
+            .saturating_add(cache_read.unwrap_or(0))
+            .saturating_add(cache_write.unwrap_or(0)),
+        output: field("outputTokens")?,
+        cache_read,
+        cache_write,
+        reasoning: field("thoughtTokens"),
+    })
 }
 
 fn normalize_input(input: &Value) -> Value {
@@ -1518,10 +1843,10 @@ fn image_block(
 ) -> Result<ImageAttachment> {
     let mime = content["mimeType"]
         .as_str()
-        .context("OpenCode image has no MIME type")?;
+        .context("Agent image has no MIME type")?;
     let data = content["data"]
         .as_str()
-        .context("OpenCode image has no data")?;
+        .context("Agent image has no data")?;
     images.import(mime, data, directory)
 }
 
@@ -1545,7 +1870,7 @@ fn option_values(option: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|choice| choice["value"].as_str())
 }
 
-fn parse_models(options: &Value, image: bool) -> Vec<ModelChoice> {
+fn parse_models(agent: Agent, options: &Value, image: bool) -> Vec<ModelChoice> {
     let Some(model) = config_option(options, "model") else {
         return Vec::new();
     };
@@ -1565,7 +1890,7 @@ fn parse_models(options: &Value, image: bool) -> Vec<ModelChoice> {
         .filter_map(|choice| {
             let id = choice["value"].as_str().filter(|id| !id.is_empty())?;
             Some(ModelChoice {
-                key: model_key(id),
+                key: model_key(agent, id),
                 name: choice["name"]
                     .as_str()
                     .filter(|name| !name.is_empty())
@@ -1582,11 +1907,11 @@ fn parse_models(options: &Value, image: bool) -> Vec<ModelChoice> {
         .collect()
 }
 
-fn model_key(id: &str) -> ModelKey {
+fn model_key(agent: Agent, id: &str) -> ModelKey {
     ModelKey {
         provider: id
             .split_once('/')
-            .map_or(id, |(provider, _)| provider)
+            .map_or(agent.provider_of_a_bare_model(id), |(provider, _)| provider)
             .to_owned(),
         id: id.to_owned(),
     }
@@ -1604,7 +1929,7 @@ fn parse_commands(raw: &Value) -> Vec<SlashCommand> {
             let blocked = match name {
                 "new" | "clear" | "sessions" | "session" => Some(super::commands::NEW_CONVERSATION),
                 "models" | "model" => Some(super::commands::MODEL_PICKER),
-                "exit" | "quit" => Some("it only runs in the OpenCode terminal"),
+                "exit" | "quit" => Some("it only runs in the harness's own terminal"),
                 _ => None,
             };
             Some(SlashCommand {
@@ -1638,14 +1963,15 @@ fn turn_outcome(stop: &str, interrupting: bool) -> TurnOutcome {
 
 fn stop_notice(stop: &str) -> Option<&'static str> {
     match stop {
-        "max_tokens" => Some("OpenCode stopped at the model's output token limit"),
-        "max_turn_requests" => Some("OpenCode stopped at its request limit for one turn"),
-        "refusal" => Some("The model refused to continue this turn"),
+        "max_tokens" => Some("stopped at the model's output token limit"),
+        "max_turn_requests" => Some("stopped at its request limit for one turn"),
+        "refusal" => Some("reports that the model refused to continue this turn"),
         _ => None,
     }
 }
 
 fn permission_request(
+    agent: Agent,
     request_id: String,
     params: &Value,
 ) -> (UserRequest, Vec<(String, String, String)>) {
@@ -1670,11 +1996,30 @@ fn permission_request(
         .or_else(|| input["path"].as_str())
         .or_else(|| input["pattern"].as_str())
         .map(str::to_owned)
+        .or_else(|| {
+            input["CommandLine"]
+                .as_str()
+                .map(|command| format!("$ {command}"))
+        })
+        .or_else(|| input["Path"].as_str().map(str::to_owned))
         .or_else(|| (!input.is_null()).then(|| input.to_string()));
+    let (kind, title) = match agent {
+        Agent::OpenCode => (UserRequestKind::Select, format!("Allow {tool}?")),
+        Agent::Antigravity => (
+            UserRequestKind::Permission,
+            match (call["kind"].as_str(), call["name"].as_str()) {
+                (Some("execute"), _) => "Allow Antigravity to run this command?".into(),
+                (Some("edit"), _) => "Allow Antigravity to change this file?".into(),
+                (Some("read"), _) => "Allow Antigravity to read this file?".into(),
+                (_, Some(name)) => format!("Allow Antigravity to use {name}?"),
+                _ => format!("Allow {tool}?"),
+            },
+        ),
+    };
     let request = UserRequest {
         id: request_id,
-        kind: UserRequestKind::Select,
-        title: format!("Allow {tool}?"),
+        kind,
+        title,
         options: options
             .iter()
             .map(|(_, name, kind)| UserOption {
@@ -1732,7 +2077,7 @@ mod tests {
 
     #[test]
     fn models_come_from_the_model_option_with_efforts_for_the_current_one() {
-        let models = parse_models(&options(), true);
+        let models = parse_models(Agent::OpenCode, &options(), true);
         assert_eq!(models.len(), 2);
         assert_eq!(
             models[0].key,
@@ -1745,15 +2090,23 @@ mod tests {
         assert!(models[0].efforts.is_empty());
         assert_eq!(models[1].efforts, ["low", "high"]);
         assert_eq!(models[1].input, ["text", "image"]);
-        assert_eq!(parse_models(&options(), false)[0].input, ["text"]);
-        assert!(parse_models(&json!([]), true).is_empty());
-        assert_eq!(model_key("plain").provider, "plain");
+        assert_eq!(
+            parse_models(Agent::OpenCode, &options(), false)[0].input,
+            ["text"]
+        );
+        assert!(parse_models(Agent::OpenCode, &json!([]), true).is_empty());
+        assert_eq!(model_key(Agent::OpenCode, "plain").provider, "plain");
+        assert_eq!(
+            model_key(Agent::Antigravity, "gemini-4-hydrogen").provider,
+            "antigravity"
+        );
     }
 
     #[test]
     fn tool_updates_keep_the_tool_name_and_normalise_paths() {
         let mut tool = ToolState::default();
         merge_tool(
+            Agent::OpenCode,
             &mut tool,
             &json!({"toolCallId":"c1","title":"Read","kind":"read","status":"pending",
                 "rawInput":{"filePath":"src/main.rs"}}),
@@ -1762,6 +2115,7 @@ mod tests {
         assert_eq!(tool.input["path"], "src/main.rs");
         assert!(!tool.complete());
         merge_tool(
+            Agent::OpenCode,
             &mut tool,
             &json!({"toolCallId":"c1","title":"src/main.rs","status":"completed",
                 "rawOutput":{"output":"fn main() {}","metadata":{"exit":0}}}),
@@ -1770,12 +2124,17 @@ mod tests {
         assert_eq!(tool.intent.as_deref(), Some("src/main.rs"));
         assert!(tool.complete() && !tool.error());
         merge_tool(
+            Agent::OpenCode,
             &mut tool,
             &json!({"status":"completed","rawOutput":{"metadata":{"exit":2}}}),
         );
         assert!(tool.error(), "a non-zero exit is an error");
         let mut failed = ToolState::default();
-        merge_tool(&mut failed, &json!({"kind":"execute","status":"failed"}));
+        merge_tool(
+            Agent::OpenCode,
+            &mut failed,
+            &json!({"kind":"execute","status":"failed"}),
+        );
         assert_eq!(failed.name, "execute");
         assert!(failed.error());
 
@@ -1899,6 +2258,7 @@ mod tests {
     #[test]
     fn permission_answers_select_offered_options() {
         let (request, options) = permission_request(
+            Agent::OpenCode,
             "p".into(),
             &json!({"sessionId":"s","toolCall":{"toolCallId":"c","title":"bash","rawInput":{"command":"rm -rf build"}},
                 "options":[{"optionId":"once","name":"Allow once","kind":"allow_once"},
@@ -1934,9 +2294,9 @@ mod tests {
     fn saved_reference_must_name_this_project() -> Result<()> {
         let cwd = Path::new("/tmp/project");
         let reference = session_reference("ses_1", cwd)?;
-        assert_eq!(saved_session(&reference, cwd)?, "ses_1");
-        assert!(saved_session(&reference, Path::new("/tmp/other")).is_err());
-        assert!(saved_session("not json", cwd).is_err());
+        assert_eq!(saved_session("OpenCode", &reference, cwd)?, "ses_1");
+        assert!(saved_session("OpenCode", &reference, Path::new("/tmp/other")).is_err());
+        assert!(saved_session("OpenCode", "not json", cwd).is_err());
         Ok(())
     }
 
@@ -2003,7 +2363,7 @@ done
             cwd: cwd.clone(),
             session_dir: session_dir.clone(),
             session_ref: None,
-            model: Some(model_key("anthropic/opus")),
+            model: Some(model_key(Agent::OpenCode, "anthropic/opus")),
             effort: Some("high".into()),
             permission_mode: Some("plan".into()),
             browser_tools: None,
@@ -2041,7 +2401,7 @@ done
             "efforts of the applied model"
         );
         assert_eq!(
-            saved_session(&session_ref, &fs::canonicalize(&cwd)?)?,
+            saved_session("OpenCode", &session_ref, &fs::canonicalize(&cwd)?)?,
             "ses_fake"
         );
         let args = fs::read_to_string(root.join("args.txt"))?;
@@ -2301,5 +2661,459 @@ done
         handle.commands.send_blocking(ConversationCommand::Close)?;
         fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    const FAKE_ANTIGRAVITY: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$@" > "$dir/args.txt"
+sid=agy-session
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":%s}}\n' "$sid" "$1"; }
+options='[{"id":"model","category":"model","type":"select","currentValue":"gemini-test","options":[{"value":"gemini-test","name":"Gemini Test"}]},{"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]},{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"accept-edits","name":"Accept edits"},{"value":"auto","name":"Auto"},{"value":"plan","name":"Plan"}]}]'
+prompt=
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      reply "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"mcpCapabilities":{"http":true}}}' ;;
+    *'"method":"session/load"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"Session not found: never-prompted"}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' "$line" > "$dir/session.txt"
+      if [ -e "$dir/signed-out" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}\n' "$id"
+      else
+        reply "$id" "{\"sessionId\":\"$sid\",\"configOptions\":$options}"
+        update '{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Compact"},{"name":"tdd","description":"Test first"}]}'
+        update '{"sessionUpdate":"usage_update","used":0,"size":1048576}'
+      fi ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' "$line" >> "$dir/config.txt"
+      reply "$id" "{\"configOptions\":$options}" ;;
+    *'"text":"Run it"'*)
+      prompt=$id
+      update '{"sessionUpdate":"session_info_update","title":"Run The Build"}'
+      update '{"sessionUpdate":"agent_thought_chunk","messageId":"step-1","content":{"type":"text","text":"Checking"}}'
+      update '{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"run_command","args":{"CommandLine":"cargo check","toolSummary":"Check the build"},"status":"in_progress","kind":"execute","title":"cargo check","rawInput":{"CommandLine":"cargo check","toolSummary":"Check the build"}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"agy-session","toolCall":{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"run_command","status":"pending","kind":"execute","title":"cargo check","rawInput":{"CommandLine":"cargo check","toolSummary":"Check the build"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]},"id":"1"}' ;;
+    *'"optionId":"allow"'*)
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"call_1","name":"run_command","status":"completed","kind":"execute","title":"cargo check","rawInput":{"CommandLine":"cargo check","toolSummary":"Check the build"},"rawOutput":{"output":"Command exited with code 0.","exit_code":0},"content":[{"type":"content","content":{"type":"text","text":"Command exited with code 0."}}]}'
+      update '{"sessionUpdate":"usage_update","used":160,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":100,"outputTokens":10,"cachedReadTokens":50,"cachedWriteTokens":0,"thoughtTokens":4,"totalTokens":160}}}}' ;;
+    *'peer_messages'*)
+      reply "$prompt" '{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":10,"cachedReadTokens":50,"cachedWriteTokens":0,"thoughtTokens":4,"totalTokens":160}}'
+      prompt=$id
+      update '{"sessionUpdate":"agent_message_chunk","messageId":"step-3","content":{"type":"text","text":"Done"}}'
+      update '{"sessionUpdate":"usage_update","used":185,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":20,"outputTokens":5,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":1,"totalTokens":25}}}}'
+      reply "$id" '{"stopReason":"end_turn","usage":{"inputTokens":20,"outputTokens":5,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":1,"totalTokens":25}}' ;;
+  esac
+done
+"#;
+
+    struct FakeAntigravity {
+        root: PathBuf,
+        handle: ConversationHandle,
+    }
+
+    impl FakeAntigravity {
+        fn open(
+            session_ref: Option<&str>,
+            browser_tools: Option<drostje_browser_tools::BrowserToolConfig>,
+            signed_out: bool,
+        ) -> Result<Self> {
+            use std::os::unix::fs::PermissionsExt;
+            let root = std::env::temp_dir().join(format!("drostje-antigravity-{}", Uuid::new_v4()));
+            let cwd = root.join("repo");
+            fs::create_dir_all(&cwd)?;
+            let executable = root.join("agy");
+            fs::write(&executable, FAKE_ANTIGRAVITY)?;
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
+            if signed_out {
+                fs::write(root.join("signed-out"), "")?;
+            }
+            let session_ref = session_ref
+                .map(|session| session_reference(session, &fs::canonicalize(&cwd)?))
+                .transpose()?;
+            let handle = smol::block_on(open(ConversationConfig {
+                credential_env: Vec::new(),
+                harness: "antigravity".into(),
+                executable,
+                cwd,
+                session_dir: root.join("session"),
+                session_ref,
+                model: None,
+                effort: Some("low".into()),
+                permission_mode: Some("accept-edits".into()),
+                browser_tools,
+                allow_empty_session: true,
+            }))?;
+            Ok(Self { root, handle })
+        }
+
+        fn until(
+            &self,
+            mut stop: impl FnMut(&ConversationEvent) -> bool,
+        ) -> Result<Vec<ConversationEvent>> {
+            let mut seen = Vec::new();
+            loop {
+                let event = smol::block_on(smol::future::race(
+                    async { self.handle.events.recv().await.ok() },
+                    async {
+                        smol::Timer::after(Duration::from_secs(5)).await;
+                        None
+                    },
+                ))
+                .with_context(|| format!("Timed out after {seen:?}"))?;
+                let done = stop(&event);
+                seen.push(event);
+                if done {
+                    return Ok(seen);
+                }
+            }
+        }
+
+        fn send(&self, command: ConversationCommand) -> Result<()> {
+            self.handle.commands.send_blocking(command)?;
+            Ok(())
+        }
+
+        fn config_lines(&self) -> Result<Vec<Value>> {
+            fs::read_to_string(self.root.join("config.txt"))?
+                .lines()
+                .map(|line| Ok(serde_json::from_str::<Value>(line)?["params"].clone()))
+                .collect()
+        }
+    }
+
+    impl Drop for FakeAntigravity {
+        fn drop(&mut self) {
+            let _ = self
+                .handle
+                .commands
+                .send_blocking(ConversationCommand::Close);
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn ready(event: &ConversationEvent) -> bool {
+        matches!(
+            event,
+            ConversationEvent::StateChanged(ConversationState::Ready)
+        )
+    }
+
+    #[test]
+    fn antigravity_runs_agy_acp_and_hands_drostje_tools_to_the_session() -> Result<()> {
+        let tools = drostje_browser_tools::BrowserToolConfig {
+            endpoint: "http://127.0.0.1:4100".into(),
+            thread: Uuid::from_u128(7),
+            network_token: Uuid::from_u128(9),
+            remote: false,
+            parent: None,
+        };
+        let fake = FakeAntigravity::open(None, Some(tools.clone()), false)?;
+        let events = fake.until(ready)?;
+        assert_eq!(
+            fs::read_to_string(fake.root.join("args.txt"))?.trim(),
+            "acp"
+        );
+        let models = events
+            .iter()
+            .find_map(|event| match event {
+                ConversationEvent::Ready { models, .. } => Some(models.clone()),
+                _ => None,
+            })
+            .context("ready")?;
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].key.id, "gemini-test");
+        assert_eq!(models[0].name, "Gemini Test");
+        assert_eq!(models[0].efforts, ["low", "high"]);
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                ConversationEvent::UsageUpdated(ConversationSpend {
+                    tokens: TokenSpend {
+                        input: 0,
+                        output: 0,
+                        ..
+                    },
+                    coverage: SpendCoverage::Complete,
+                })
+            )),
+            "a new session has spent nothing yet"
+        );
+        assert_eq!(
+            fake.config_lines()?,
+            [
+                json!({"sessionId":"agy-session","configId":"thought_level","value":"low"}),
+                json!({"sessionId":"agy-session","configId":"mode","value":"accept-edits"}),
+            ],
+            "effort is applied through Antigravity's own thought_level option"
+        );
+        let session: Value =
+            serde_json::from_str(&fs::read_to_string(fake.root.join("session.txt"))?)?;
+        let params = &session["params"];
+        let expected =
+            drostje_browser_tools::session_tools("antigravity", Some(&tools)).context("tools")?;
+        assert_eq!(
+            params["mcpServers"],
+            json!([{"type":"http","name":"drostje","url":expected.url,"headers":[]}])
+        );
+        assert_eq!(
+            params["_meta"]["antigravity"],
+            json!({"systemPrompt":{"append":expected.instructions},"eagerMcpServers":["drostje"]})
+        );
+        assert!(expected.instructions.contains("mcp_drostje_show_artifact"));
+
+        let plain = FakeAntigravity::open(None, None, false)?;
+        plain.until(ready)?;
+        let session: Value =
+            serde_json::from_str(&fs::read_to_string(plain.root.join("session.txt"))?)?;
+        assert_eq!(session["params"]["mcpServers"], json!([]));
+        assert!(session["params"].get("_meta").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn antigravity_turn_survives_a_prompt_that_replaces_it_and_sums_spend() -> Result<()> {
+        let fake = FakeAntigravity::open(None, None, false)?;
+        let events = fake.until(|event| matches!(event, ConversationEvent::CommandsUpdated(_)))?;
+        assert!(matches!(
+            events.last(),
+            Some(ConversationEvent::CommandsUpdated(commands))
+                if commands[0].name == "compact" && commands[0].source == CommandSource::Builtin
+                    && commands[1].name == "tdd"
+        ));
+        fake.until(ready)?;
+
+        let request_id = Uuid::new_v4();
+        fake.send(ConversationCommand::Submit {
+            request_id,
+            text: "Run it".into(),
+            images: Vec::new(),
+        })?;
+        let events = fake.until(|event| matches!(event, ConversationEvent::UserRequest(_)))?;
+        assert!(events.iter().any(
+            |event| matches!(event, ConversationEvent::TitleChanged(title) if title == "Run The Build")
+        ));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ConversationEvent::SubmissionAccepted { request_id: id } if *id == request_id
+        )));
+        let Some(ConversationEvent::UserRequest(request)) = events.last() else {
+            unreachable!()
+        };
+        assert_eq!(request.kind, UserRequestKind::Permission);
+        assert_eq!(request.title, "Allow Antigravity to run this command?");
+        assert_eq!(request.text, "$ cargo check");
+        assert_eq!(
+            request
+                .options
+                .iter()
+                .map(|option| option.value.as_str())
+                .collect::<Vec<_>>(),
+            ["Allow", "Deny"]
+        );
+
+        fake.send(ConversationCommand::Respond {
+            request_id: request.id.clone(),
+            answer: UserAnswer::PermissionAuto,
+        })?;
+        let events = fake.until(|event| matches!(event, ConversationEvent::UsageUpdated(_)))?;
+        let tool = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                ConversationEvent::ToolUpdated(tool) if tool.complete => Some(tool.clone()),
+                _ => None,
+            })
+            .context("completed tool")?;
+        assert_eq!(tool.name, "bash");
+        assert_eq!(tool.intent.as_deref(), Some("Check the build"));
+        assert_eq!(
+            tool.input,
+            json!({"CommandLine":"cargo check","command":"cargo check"})
+        );
+        assert_eq!(tool.exit_code, Some(0));
+        assert!(!tool.error);
+        assert!(matches!(
+            events.last(),
+            Some(ConversationEvent::UsageUpdated(ConversationSpend {
+                tokens: TokenSpend {
+                    input: 150,
+                    output: 10,
+                    cache_read: Some(50),
+                    cache_write: Some(0),
+                    reasoning: Some(4),
+                },
+                coverage: SpendCoverage::Complete,
+            }))
+        ));
+
+        let (_lifetime, cancelled) = async_channel::bounded::<()>(1);
+        let attempt = Uuid::new_v4();
+        fake.send(ConversationCommand::DeliverPeer(PeerDelivery {
+            attempt,
+            messages: vec![PeerMessage {
+                reply_to: None,
+                expect_reply: false,
+                report: None,
+                id: Uuid::new_v4(),
+                sender: Uuid::new_v4(),
+                sender_name: "Research".into(),
+                space: Uuid::new_v4(),
+                body: "The API moved".into(),
+                origin: super::super::ContextOrigin::Peer,
+            }],
+            cancelled,
+        }))?;
+        let events = fake.until(|event| matches!(event, ConversationEvent::TurnSettled { .. }))?;
+        let order: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                ConversationEvent::PeerDelivery {
+                    attempt: id,
+                    outcome: PeerDeliveryOutcome::Accepted,
+                } if *id == attempt => Some("peer accepted"),
+                ConversationEvent::PeerTurnStarted { .. } => Some("peer turn"),
+                ConversationEvent::MessageUpdated(message) if message.role == "peer" => {
+                    Some("peer shown")
+                }
+                ConversationEvent::MessageUpdated(message) if message.id == "step-3" => {
+                    Some("reply")
+                }
+                ConversationEvent::TurnSettled {
+                    request_id: id,
+                    outcome: TurnOutcome::Completed,
+                } if *id == request_id => Some("user turn settled"),
+                ConversationEvent::TurnSettled { .. } => Some("other turn settled"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order,
+            ["peer accepted", "peer shown", "reply", "user turn settled"],
+            "the replaced prompt's answer does not end the user's turn"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ConversationEvent::UsageUpdated(ConversationSpend {
+                tokens: TokenSpend {
+                    input: 170,
+                    output: 15,
+                    cache_read: Some(50),
+                    cache_write: Some(0),
+                    reasoning: Some(5),
+                },
+                coverage: SpendCoverage::Complete,
+            })
+        )));
+        fake.until(ready)?;
+        assert_eq!(
+            fake.config_lines()?.last(),
+            Some(&json!({"sessionId":"agy-session","configId":"mode","value":"auto"})),
+            "switching to auto changes the session's own mode"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn antigravity_replaces_a_never_prompted_session_and_names_the_sign_in_command() -> Result<()> {
+        let fake = FakeAntigravity::open(Some("never-prompted"), None, false)?;
+        let events = fake.until(ready)?;
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ConversationEvent::Notice { text, .. } if text.contains("Session not found")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ConversationEvent::Ready { session_ref, .. } if session_ref.contains("agy-session")
+        )));
+
+        let signed_out = FakeAntigravity::open(None, None, true)?;
+        let events = signed_out.until(|event| matches!(event, ConversationEvent::Failed { .. }))?;
+        let Some(ConversationEvent::Failed { message, .. }) = events.last() else {
+            unreachable!()
+        };
+        assert!(
+            message.contains("Authentication required") && message.contains("`agy login`"),
+            "{message}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn antigravity_tools_show_as_drostje_cards_and_keep_their_native_arguments() {
+        let mut write = ToolState::default();
+        merge_tool(
+            Agent::Antigravity,
+            &mut write,
+            &json!({"toolCallId":"c1","name":"write_file","status":"in_progress","kind":"edit",
+                "title":"File ../x/hello.txt","locations":[{"path":"/repo/hello.txt"}],
+                "rawInput":{"Content":"hi\n","Path":"/repo/hello.txt"}}),
+        );
+        assert_eq!(write.name, "write");
+        assert_eq!(write.input["path"], "/repo/hello.txt");
+        assert_eq!(write.input["Content"], "hi\n");
+        assert_eq!(write.intent, None);
+        merge_tool(
+            Agent::Antigravity,
+            &mut write,
+            &json!({"toolCallId":"c1","name":"write_file","status":"failed","title":"File hello.txt"}),
+        );
+        assert_eq!(
+            write.name, "write",
+            "an update without a kind keeps the card"
+        );
+        assert!(write.complete() && write.error());
+
+        let named = |name: &str, kind: &str| {
+            let mut tool = ToolState::default();
+            merge_tool(
+                Agent::Antigravity,
+                &mut tool,
+                &json!({"toolCallId":"c","name":name,"kind":kind,"status":"completed",
+                    "rawInput":{},"locations":[{"path":"/repo/a.rs"}],
+                    "rawOutput":{"exit_code":-1}}),
+            );
+            tool
+        };
+        assert_eq!(named("edit_file", "edit").name, "edit");
+        assert_eq!(named("read_file", "read").name, "read");
+        assert_eq!(named("read_file", "read").input["path"], "/repo/a.rs");
+        assert_eq!(
+            named("mcp_drostje_show_artifact", "other").name,
+            "mcp_drostje_show_artifact"
+        );
+        assert!(named("run_command", "execute").error(), "a non-zero exit");
+        assert_eq!(named("", "search").name, "search");
+
+        assert_eq!(
+            parse_spend(
+                &json!({"inputTokens":14617,"outputTokens":210,"cachedReadTokens":10342,
+                "cachedWriteTokens":0,"thoughtTokens":129,"totalTokens":25169})
+            ),
+            Some(TokenSpend {
+                input: 24_959,
+                output: 210,
+                cache_read: Some(10_342),
+                cache_write: Some(0),
+                reasoning: Some(129),
+            }),
+            "input counts cached tokens, as for the other harnesses"
+        );
+        assert_eq!(parse_spend(&json!({"inputTokens":4})), None);
+
+        let (request, _) = permission_request(
+            Agent::Antigravity,
+            "p".into(),
+            &json!({"toolCall":{"name":"mcp_drostje_network","kind":"other",
+                "title":"Run mcp_drostje_network","rawInput":{"action":"members"}},
+                "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}),
+        );
+        assert_eq!(
+            request.title,
+            "Allow Antigravity to use mcp_drostje_network?"
+        );
+        assert_eq!(request.text, r#"{"action":"members"}"#);
     }
 }

@@ -761,6 +761,7 @@ mod tests {
             ("codex", Some("auto")),
             ("claude-code", Some("auto")),
             ("opencode", Some("plan")),
+            ("antigravity", Some("auto")),
         ] {
             let id = new_conversation(&state, cx);
             state.update(cx, |state, _| {
