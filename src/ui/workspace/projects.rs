@@ -3,6 +3,7 @@ use crate::ui::{
         AddProject, ArchiveThread, CollapseProject, Command, Dismiss, ExpandProject, NextSpace,
         PreviousSpace, RenameThread, SearchThreads, SelectNext, ShowArchived, ToggleProjects,
     },
+    harness_icons::harness_icon,
     workspace::{Workspace, activity},
 };
 use crate::{
@@ -979,19 +980,7 @@ fn render_list(
                     continue;
                 };
                 let icon = match thread.kind {
-                    ThreadKind::Conversation if thread.harness == "claude-code" => {
-                        Icon::new(IconName::Asterisk)
-                    }
-                    ThreadKind::Conversation if thread.harness == "codex" => {
-                        Icon::new(IconName::SquareTerminal)
-                    }
-                    ThreadKind::Conversation if thread.harness == "opencode" => {
-                        Icon::new(IconName::Frame)
-                    }
-                    ThreadKind::Conversation if thread.harness == "antigravity" => {
-                        Icon::new(IconName::Star)
-                    }
-                    ThreadKind::Conversation => Icon::new(IconName::Bot),
+                    ThreadKind::Conversation => harness_icon(&thread.harness),
                     ThreadKind::Factory => Icon::new(IconName::Cpu),
                 };
                 let tooltip = facts.tooltip.clone();
@@ -1561,11 +1550,11 @@ pub(in crate::ui) fn render(
                                     Command::NewOmpConversation,
                                     state,
                                 )
-                                .icon(IconName::Bot),
+                                .icon(harness_icon("omp")),
                             )
                             .item(
                                 command_item("Pi conversation", Command::NewPiConversation, state)
-                                    .icon(IconName::Bot),
+                                    .icon(harness_icon("pi")),
                             )
                             .item(
                                 command_item(
@@ -1573,7 +1562,7 @@ pub(in crate::ui) fn render(
                                     Command::NewClaudeCodeConversation,
                                     state,
                                 )
-                                .icon(IconName::Asterisk),
+                                .icon(harness_icon("claude-code")),
                             )
                             .item(
                                 command_item(
@@ -1581,7 +1570,7 @@ pub(in crate::ui) fn render(
                                     Command::NewCodexConversation,
                                     state,
                                 )
-                                .icon(IconName::SquareTerminal),
+                                .icon(harness_icon("codex")),
                             )
                             .item(
                                 command_item(
@@ -1589,7 +1578,7 @@ pub(in crate::ui) fn render(
                                     Command::NewOpenCodeConversation,
                                     state,
                                 )
-                                .icon(IconName::Frame),
+                                .icon(harness_icon("opencode")),
                             )
                             .item(
                                 command_item(
@@ -1597,7 +1586,7 @@ pub(in crate::ui) fn render(
                                     Command::NewAntigravityConversation,
                                     state,
                                 )
-                                .icon(IconName::Star),
+                                .icon(harness_icon("antigravity")),
                             )
                             .item(
                                 command_item("Factory thread", Command::NewFactoryThread, state)
