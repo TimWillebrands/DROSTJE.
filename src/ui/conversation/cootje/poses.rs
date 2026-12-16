@@ -1,7 +1,5 @@
-use super::field::{FULL, Field, Touch, keyed_out};
-use gpui_kit::RenderImage;
-use image::{ImageError, RgbaImage};
-use std::sync::Arc;
+use super::field::{FULL, Field, Touch};
+use image::ImageError;
 
 pub(super) const STEPS: usize = 18;
 pub(super) const HOLD_TICKS: u64 = 240;
@@ -25,7 +23,7 @@ pub(super) enum Shot {
 }
 
 impl Shot {
-    pub(super) fn portrait(self) -> Pose {
+    pub(super) fn nearest_pose(self) -> Pose {
         match self {
             Self::Appear { pose, .. } | Self::Hold(pose) => pose,
             Self::Morph { from, step } => from.after(u64::from(step >= STEPS / 2)),
@@ -33,35 +31,57 @@ impl Shot {
     }
 }
 
-struct Artwork {
-    field: Field,
-    portrait: Arc<RenderImage>,
-}
-
-impl Artwork {
-    fn new(mut image: RgbaImage) -> Self {
-        let field = Field::sample(&image);
-        for pixel in image.pixels_mut() {
-            if keyed_out(pixel.0) {
-                pixel.0 = [0; 4];
-            } else {
-                let [r, g, b, a] = pixel.0;
-                pixel.0 = [b, g.min(r.max(b)), r, a];
-            }
-        }
-        Self {
-            field,
-            portrait: Arc::new(RenderImage::new([image::Frame::new(image)])),
-        }
-    }
-}
-
 pub(super) struct Poses {
-    artwork: Vec<Artwork>,
+    fields: Vec<Field>,
 }
 
 impl Pose {
     pub(super) const ALL: [Self; 4] = [Self::Wave, Self::Scribe, Self::Cheer, Self::Hacker];
+
+    pub(super) fn portrait(self) -> &'static [&'static [u8; 15]; 8] {
+        match self {
+            Self::Wave => &[
+                b" ###++  ...    ",
+                b"##  +......... ",
+                b"   ..++++++..  ",
+                b"++ +### ###++  ",
+                b"++ +#   # #++  ",
+                b" ++ ### ###++  ",
+                b"  ++  +++  +++ ",
+                b"    ###+###  ++",
+            ],
+            Self::Scribe => &[
+                b" ###++  ...    ",
+                b"##  +......... ",
+                b"#  ..++++++..  ",
+                b"## +### ###+   ",
+                b" # +#   # #+   ",
+                b"  # ### ### ###",
+                b" ++   +++  ##++",
+                b"    ###+## ### ",
+            ],
+            Self::Cheer => &[
+                b" ###++  ...    ",
+                b"##  +......... ",
+                b"   ..++++++..  ",
+                b"++ +### ###+ ++",
+                b"++ +#   # #+ ++",
+                b" ++ ### ### ++ ",
+                b"  ++  +++  ++  ",
+                b"    ###+###    ",
+            ],
+            Self::Hacker => &[
+                b" ###++  ...    ",
+                b"##  +......... ",
+                b"   ..++++++..  ",
+                b"   +### ###+   ",
+                b"   +#   # #+   ",
+                b"   +### ###+   ",
+                b"  ++  +++  ####",
+                b" ##++###++##++#",
+            ],
+        }
+    }
 
     fn bundled(self) -> &'static [u8] {
         match self {
@@ -122,18 +142,14 @@ impl Poses {
             .iter()
             .map(|pose| {
                 image::load_from_memory(pose.bundled())
-                    .map(|image| Artwork::new(image.into_rgba8()))
+                    .map(|image| Field::sample(&image.into_rgba8()))
             })
             .collect::<Result<Vec<_>, _>>()
-            .map(|artwork| Self { artwork })
+            .map(|fields| Self { fields })
     }
 
     fn field(&self, pose: Pose) -> &Field {
-        &self.artwork[pose as usize].field
-    }
-
-    pub(super) fn portrait(&self, pose: Pose) -> Arc<RenderImage> {
-        self.artwork[pose as usize].portrait.clone()
+        &self.fields[pose as usize]
     }
 
     pub(super) fn touch(&self, shot: Shot, u: f32, v: f32) -> Touch {
@@ -160,33 +176,12 @@ mod tests {
         LazyLock::new(|| Poses::bundled().expect("the bundled poses decode"));
 
     #[test]
-    fn corner_portraits_keep_the_eyes_and_silhouette_without_the_green_screen() {
-        for pose in Pose::ALL {
-            let portrait = POSES.portrait(pose);
-            let pixels = portrait.as_bytes(0).unwrap().as_chunks::<4>().0;
-            assert_eq!(pixels[0], [0; 4]);
-            assert!(pixels.iter().all(|&[b, g, r, _]| g <= r.max(b)));
-            let eyes = pixels
-                .iter()
-                .filter(|&&[b, g, r, a]| a == 255 && b.min(g).min(r) > 220)
-                .count();
-            assert!(eyes > pixels.len() / 25, "{pose:?}");
-            assert!(
-                pixels
-                    .iter()
-                    .any(|&[b, _, r, a]| a == 255 && b > 180 && r < 80)
-            );
-            assert!(portrait.as_bytes(0) != POSES.portrait(pose.after(1)).as_bytes(0));
-        }
-    }
-
-    #[test]
     fn landing_mid_morph_chooses_the_nearer_complete_pose() {
         for pose in Pose::ALL {
             for step in 0..STEPS {
                 let shot = Shot::Morph { from: pose, step };
                 assert_eq!(
-                    shot.portrait(),
+                    shot.nearest_pose(),
                     if step < STEPS / 2 {
                         pose
                     } else {

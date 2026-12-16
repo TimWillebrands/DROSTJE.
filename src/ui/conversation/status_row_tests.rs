@@ -302,7 +302,15 @@ fn the_corner_portrait_scales_inside_history_and_leaves_the_keyboard_free(cx: &m
     cx.update(|cx| cx.set_reduce_motion(true));
     let portrait = |cx: &mut TestAppContext| {
         frames(cx, &f);
-        VisualTestContext::from_window(f.window, cx).debug_bounds("cootje-portrait")
+        let mut visual = VisualTestContext::from_window(f.window, cx);
+        let grid = visual.debug_bounds("cootje")?;
+        assert_eq!(Some(grid), visual.debug_bounds("conversation-history"));
+        let face = cx.update(|cx| super::portrait_bounds(grid, cx))?;
+        assert!(
+            grid.contains(&face.origin) && grid.contains(&face.bottom_right()),
+            "{face:?} inside {grid:?}"
+        );
+        Some(face)
     };
     assert!(portrait(cx).is_none());
     f.state.update(cx, |state, cx| {
@@ -338,13 +346,8 @@ fn the_corner_portrait_scales_inside_history_and_leaves_the_keyboard_free(cx: &m
                 state.set_setting(super::RAIN_SETTING, json!({"size": scale}));
                 cx.notify();
             });
-            let face = portrait(cx).expect("a started Conversation shows the portrait");
-            let history = VisualTestContext::from_window(f.window, cx)
-                .debug_bounds("conversation-history")
-                .unwrap();
+            let face = portrait(cx).expect("a started Conversation shows the ASCII portrait");
             assert!(face.size.width > previous);
-            assert_eq!(face.size.width, face.size.height);
-            assert!(history.contains(&face.origin) && history.contains(&face.bottom_right()));
             previous = face.size.width;
         }
         let prose = VisualTestContext::from_window(f.window, cx)
@@ -377,7 +380,6 @@ fn the_corner_portrait_scales_inside_history_and_leaves_the_keyboard_free(cx: &m
         .debug_bounds("conversation-history")
         .unwrap();
     assert_ne!(width, history.size.width, "the keyboard toggled Projects");
-    assert!(history.contains(&after.bottom_right()));
     f.state.update(cx, |state, cx| {
         state.set_setting(super::RAIN_SETTING, json!({"opacity": 0}));
         cx.notify();

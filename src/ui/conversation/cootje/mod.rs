@@ -24,7 +24,6 @@ use std::{
 const FPS: f32 = 12.;
 const TEXT_REMS: f32 = 0.75;
 const PORTRAIT_REMS: f32 = 8.5;
-const PORTRAIT_OPACITY: f32 = 0.72;
 const LINE_HEIGHT: f32 = 1.1;
 const CACHED_PLATES: usize = 4;
 const WHITE_STEPS: usize = 16;
@@ -108,7 +107,8 @@ enum Moment {
     Landing {
         tick: u64,
         progress: f32,
-        last: LastRain,
+        pose: Pose,
+        runoff: Option<LastRain>,
     },
 }
 
@@ -265,21 +265,17 @@ fn paint(
         return;
     };
     let columns = (bounds.size.width / metrics.cell.width) as usize;
-    let rows = (bounds.size.height / metrics.cell.height).ceil() as usize;
+    let rows = (bounds.size.height / metrics.cell.height) as usize;
     let aspect = metrics.cell.width / metrics.cell.height;
     let stage = Stage::scaled(columns, rows, aspect, look.upper_share, look.figure_scale);
     let (stage, shot) = match moment {
-        Moment::Landing { progress, last, .. } => (
-            if progress >= 1. {
-                stage.sky()
-            } else {
-                stage.land(
-                    aspect,
-                    (look.perch_height / metrics.cell.height).round() as usize,
-                    progress,
-                )
-            },
-            Shot::Hold(last.shot.portrait()),
+        Moment::Landing { progress, pose, .. } => (
+            stage.land(
+                aspect,
+                (look.perch_height / metrics.cell.height).round() as usize,
+                progress,
+            ),
+            Shot::Hold(pose),
         ),
         Moment::Figure { shot, .. } | Moment::Raining { shot, .. } => (stage, shot),
     };
@@ -313,7 +309,10 @@ fn paint(
             );
         };
         match moment {
-            Moment::Figure { tick, .. } => plate.figure(tick, &mut put),
+            Moment::Figure { tick, .. }
+            | Moment::Landing {
+                tick, runoff: None, ..
+            } => plate.figure(tick, &mut put),
             Moment::Raining {
                 tick, gain, tuning, ..
             } => {
@@ -327,7 +326,11 @@ fn paint(
                 });
                 plate.paint_weather(&weather.cells, tick, gain, tuning, false, put);
             }
-            Moment::Landing { tick, last, .. } => {
+            Moment::Landing {
+                tick,
+                runoff: Some(last),
+                ..
+            } => {
                 let mut weather = look.weather.read(cx).borrow_mut();
                 weather.advance((columns, rows), tick, false, last.tuning, &plate);
                 plate.paint_weather(&weather.cells, tick, last.gain, last.tuning, true, put);
@@ -344,28 +347,6 @@ fn backdrop(look: Look, poses: Arc<Poses>, moment: Moment) -> impl IntoElement {
     .size_full()
 }
 
-fn portrait(look: &Look, poses: &Poses, pose: Pose) -> Div {
-    div()
-        .absolute()
-        .inset_2()
-        .flex()
-        .justify_end()
-        .items_end()
-        .child(
-            div()
-                .debug_selector(|| "cootje-portrait".into())
-                .size(look.perch_height)
-                .max_w(relative(1.))
-                .max_h(relative(1.))
-                .opacity(look.opacity * PORTRAIT_OPACITY)
-                .child(
-                    img(poses.portrait(pose))
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                ),
-        )
-}
-
 fn perch(
     stage: Div,
     look: Look,
@@ -378,17 +359,19 @@ fn perch(
         let weather = look.weather.read(cx).borrow();
         (weather.last_rain, weather.cells.is_empty())
     };
-    let Some(last) = last else {
-        return stage
-            .child(portrait(&look, &poses, entrance))
-            .into_any_element();
+    let tick = if animate { rain_tick() } else { 0 };
+    let progress = last.filter(|_| animate).map_or(1., |rain| {
+        ((tick - rain.tick) as f32 / (0.42 * FPS)).min(1.)
+    });
+    let moment = Moment::Landing {
+        pose: last.map_or(entrance, |rain| rain.shot.nearest_pose()),
+        tick,
+        progress,
+        runoff: last.filter(|_| animate && !dry),
     };
-    let pose = last.shot.portrait();
-    let tick = rain_tick();
-    let progress = ((tick - last.tick) as f32 / (0.42 * FPS)).min(1.);
-    if !animate || (progress >= 1. && dry) {
+    if !animate {
         return stage
-            .child(portrait(&look, &poses, pose))
+            .child(backdrop(look, poses, moment))
             .into_any_element();
     }
     stage
@@ -397,19 +380,7 @@ fn perch(
             Animation::new(ticks(CYCLE_TICKS))
                 .repeat()
                 .with_max_fps(FPS),
-            move |stage, _| {
-                stage
-                    .child(backdrop(
-                        look.clone(),
-                        poses.clone(),
-                        Moment::Landing {
-                            tick,
-                            progress,
-                            last,
-                        },
-                    ))
-                    .children((progress >= 1.).then(|| portrait(&look, &poses, pose)))
-            },
+            move |stage, _| stage.child(backdrop(look.clone(), poses.clone(), moment)),
         )
         .into_any_element()
 }
@@ -453,14 +424,11 @@ impl Cootje {
 
 impl RenderOnce for Cootje {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let stage = div()
-            .debug_selector(|| "cootje".into())
-            .relative()
-            .size_full();
         let opacity = self.tuning.get(RainKnob::Opacity) as f32 / 100.;
         if opacity == 0. {
-            return stage.into_any_element();
+            return div().size_full().into_any_element();
         }
+        let stage = div().debug_selector(|| "cootje".into()).size_full();
         let scale = self.tuning.get(RainKnob::Size) as f32 / 100.;
         let weather =
             window.use_keyed_state(
@@ -543,6 +511,20 @@ impl RenderOnce for Cootje {
             )
             .into_any_element()
     }
+}
+
+#[cfg(all(test, feature = "runtime-qa"))]
+pub(in crate::ui) fn portrait_bounds(grid: Bounds<Pixels>, cx: &mut App) -> Option<Bounds<Pixels>> {
+    let prepared = cx.default_global::<Prepared>();
+    let (key, _) = prepared.plates.first()?;
+    let (_, _, metrics) = prepared.metrics.as_ref()?;
+    let cell = metrics.cell;
+    let (x, y, columns, rows) = key.stage.portrait_cells()?;
+    let left = (grid.size.width - cell.width * key.stage.columns as f32) / 2.;
+    Some(Bounds::new(
+        grid.origin + point(left + cell.width * x as f32, cell.height * y as f32),
+        size(cell.width * columns as f32, cell.height * rows as f32),
+    ))
 }
 
 #[cfg(test)]

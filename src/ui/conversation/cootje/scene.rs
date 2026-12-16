@@ -34,6 +34,7 @@ struct Figure {
     top: usize,
     columns: usize,
     rows: usize,
+    portrait: bool,
 }
 
 impl Figure {
@@ -86,7 +87,39 @@ impl Polarity {
     }
 }
 
+fn portrait_index(cell: usize, span: usize, source: usize, eyes: std::ops::Range<usize>) -> usize {
+    let sample = |i, count, length| (2 * i + 1) * length / (2 * count);
+    if span >= source || span < eyes.len() {
+        return sample(cell, span, source);
+    }
+    let start = (span - eyes.len()) / 2;
+    let end = start + eyes.len();
+    if cell < start {
+        sample(cell, start, eyes.start)
+    } else if cell < end {
+        eyes.start + (cell - start)
+    } else {
+        eyes.end + sample(cell - end, span - end, source - eyes.end)
+    }
+}
+
 impl Shade {
+    fn portrait(mark: u8) -> Self {
+        let (glow, pale) = match mark {
+            b'#' => (255, 255),
+            b'+' => (184, 0),
+            b'.' => (96, 0),
+            _ => return Self::default(),
+        };
+        Self {
+            glow,
+            pale,
+            cover: 255,
+            covered: 255,
+            edge: glow,
+        }
+    }
+
     fn of(touch: Touch, polarity: Polarity) -> Self {
         Self {
             glow: polarity.glow(touch).min(255) as u8,
@@ -196,13 +229,6 @@ impl Stage {
         Self::new(columns, rows, cell_aspect, None).land(cell_aspect, perch_rows, progress)
     }
 
-    pub(super) fn sky(self) -> Self {
-        Self {
-            figure: None,
-            ..self
-        }
-    }
-
     pub(super) fn land(self, cell_aspect: f32, perch_rows: usize, progress: f32) -> Self {
         let Self { columns, rows, .. } = self;
         let progress = progress.clamp(0., 1.);
@@ -214,6 +240,7 @@ impl Stage {
             top: rows / 2,
             columns: 0,
             rows: 0,
+            portrait: false,
         });
         let right = columns.saturating_sub(1);
         let perch = Self::layout(
@@ -239,6 +266,7 @@ impl Stage {
                 top,
                 columns: width,
                 rows: height,
+                portrait: progress >= 1.,
             }),
             ..self
         }
@@ -268,8 +296,15 @@ impl Stage {
                 top: (region - figure_rows) / 2,
                 columns: figure_columns,
                 rows: figure_rows,
+                portrait: false,
             }),
         }
+    }
+
+    #[cfg(all(test, feature = "runtime-qa"))]
+    pub(super) fn portrait_cells(self) -> Option<(usize, usize, usize, usize)> {
+        self.figure.filter(|f| f.portrait)?;
+        self.figure_cells()
     }
 
     #[cfg(test)]
@@ -282,7 +317,15 @@ impl Stage {
         let mut shades = Vec::new();
         if let Some(f) = self.figure {
             shades.reserve_exact(f.columns * f.rows);
+            let portrait = f.portrait.then(|| shot.nearest_pose().portrait());
             for row in 0..f.rows {
+                if let Some(portrait) = portrait {
+                    let line = portrait[portrait_index(row, f.rows, portrait.len(), 3..6)];
+                    shades.extend((0..f.columns).map(|column| {
+                        Shade::portrait(line[portrait_index(column, f.columns, line.len(), 4..11)])
+                    }));
+                    continue;
+                }
                 let v = (row as f32 + 0.5) / f.rows as f32;
                 for column in 0..f.columns {
                     let u = (column as f32 + 0.5) / f.columns as f32;
@@ -609,14 +652,45 @@ mod tests {
     }
 
     #[test]
-    fn perched_pose_still_paints_with_only_ten_rows_of_full_size_glyphs() {
-        let plate =
-            Stage::landing(120, 60, ASPECT, 10, 1.).plate(&POSES, Shot::Hold(Pose::Scribe), DARK);
-        let mut rows = std::collections::BTreeSet::new();
-        plate.figure(0, |_, row, _| {
-            rows.insert(row);
-        });
-        assert!(rows.len() >= 5);
+    fn every_portrait_keeps_both_eyes_and_changing_code_on_the_landed_grid() {
+        for perch_rows in 6..=15 {
+            let stage = Stage::landing(120, 60, ASPECT, perch_rows, 1.);
+            let (left, top, columns, rows) = stage.figure_cells().unwrap();
+            let portraits = Pose::ALL.map(|pose| {
+                let plate = stage.plate(&POSES, Shot::Hold(pose), DARK);
+                let frame = |tick| {
+                    let mut cells = BTreeMap::new();
+                    plate.figure(tick, |x, y, ink| {
+                        assert!(ink.glyph.is_ascii_graphic());
+                        assert!((left..left + columns).contains(&x));
+                        assert!((top..top + rows).contains(&y));
+                        assert!(cells.insert((x, y), ink).is_none());
+                    });
+                    cells
+                };
+                let cells = frame(0);
+                let later = frame(60);
+                assert!(cells.keys().eq(later.keys()));
+                assert_ne!(cells, later);
+                if columns <= 15 {
+                    let eye_left = left + (columns - 7) / 2;
+                    let eyes = (top..top + rows).any(|y| {
+                        let bright = |x| {
+                            cells
+                                .get(&(eye_left + x, y))
+                                .is_some_and(|ink| ink.white == 255)
+                        };
+                        [0, 4, 6].into_iter().all(bright)
+                            && [1, 2, 3, 5].into_iter().all(|x| !bright(x))
+                    });
+                    assert!(eyes, "{pose:?} at {columns} by {rows}");
+                }
+                cells
+            });
+            for (ix, portrait) in portraits.iter().enumerate() {
+                assert!(!portraits[..ix].contains(portrait));
+            }
+        }
     }
 
     #[test]

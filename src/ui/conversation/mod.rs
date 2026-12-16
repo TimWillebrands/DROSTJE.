@@ -23,6 +23,8 @@ pub(in crate::ui) mod usage;
 mod welcome;
 
 pub(super) use blocks::block;
+#[cfg(all(test, feature = "runtime-qa"))]
+pub(in crate::ui) use cootje::portrait_bounds;
 pub(in crate::ui) use cootje::{RAIN_SETTING, Rain, RainKnob};
 pub(in crate::ui) const CORNER_COOTJE_SETTING: &str = "conversation_corner_cootje";
 
