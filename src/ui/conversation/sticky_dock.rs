@@ -1,6 +1,5 @@
 use super::{
     disclosure::{disclosure, is_expanded},
-    inset,
     memo::Memo,
     spinner::Spinner,
     todos::todo_checklist,
@@ -134,7 +133,7 @@ pub(super) fn sticky_dock(
     contents: &DockContents,
     owner: &WeakEntity<Workspace>,
     cx: &App,
-) -> Option<AnyElement> {
+) -> Option<Div> {
     let DockContents {
         todo,
         jobs,
@@ -244,5 +243,5 @@ pub(super) fn sticky_dock(
         }
         dock = dock.child(section);
     }
-    Some(inset(dock))
+    Some(dock)
 }

@@ -153,6 +153,11 @@ async fn empty_workspace_actions_stay_compact(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert_eq!(grid_bounds(cx), before_submit);
+    let portrait = VisualTestContext::from_window(fixture.window.into(), cx)
+        .debug_bounds("cootje-portrait")
+        .expect("COOTJE lands as a portrait");
+    assert!(before_submit.contains(&portrait.origin));
+    assert!(before_submit.contains(&portrait.bottom_right()));
     cx.simulate_keystrokes(fixture.window.into(), commands::CLOSE_THREAD_KEY);
     until(
         cx,

@@ -196,6 +196,13 @@ impl Stage {
         Self::new(columns, rows, cell_aspect, None).land(cell_aspect, perch_rows, progress)
     }
 
+    pub(super) fn sky(self) -> Self {
+        Self {
+            figure: None,
+            ..self
+        }
+    }
+
     pub(super) fn land(self, cell_aspect: f32, perch_rows: usize, progress: f32) -> Self {
         let Self { columns, rows, .. } = self;
         let progress = progress.clamp(0., 1.);

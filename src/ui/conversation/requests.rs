@@ -21,7 +21,7 @@ pub(super) fn request_card(
     request: &UserRequest,
     owner: &WeakEntity<Workspace>,
     cx: &App,
-) -> AnyElement {
+) -> Div {
     let mut card = v_flex()
         .w_full()
         .min_w_0()
@@ -282,7 +282,6 @@ pub(super) fn request_card(
                 }),
         ),
     )
-    .into_any_element()
 }
 
 #[cfg(test)]

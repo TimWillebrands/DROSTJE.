@@ -1,5 +1,7 @@
-use super::field::{FULL, Field, Touch};
-use image::ImageError;
+use super::field::{FULL, Field, Touch, keyed_out};
+use gpui_kit::RenderImage;
+use image::{ImageError, RgbaImage};
+use std::sync::Arc;
 
 pub(super) const STEPS: usize = 18;
 pub(super) const HOLD_TICKS: u64 = 240;
@@ -22,8 +24,40 @@ pub(super) enum Shot {
     Morph { from: Pose, step: usize },
 }
 
+impl Shot {
+    pub(super) fn portrait(self) -> Pose {
+        match self {
+            Self::Appear { pose, .. } | Self::Hold(pose) => pose,
+            Self::Morph { from, step } => from.after(u64::from(step >= STEPS / 2)),
+        }
+    }
+}
+
+struct Artwork {
+    field: Field,
+    portrait: Arc<RenderImage>,
+}
+
+impl Artwork {
+    fn new(mut image: RgbaImage) -> Self {
+        let field = Field::sample(&image);
+        for pixel in image.pixels_mut() {
+            if keyed_out(pixel.0) {
+                pixel.0 = [0; 4];
+            } else {
+                let [r, g, b, a] = pixel.0;
+                pixel.0 = [b, g.min(r.max(b)), r, a];
+            }
+        }
+        Self {
+            field,
+            portrait: Arc::new(RenderImage::new([image::Frame::new(image)])),
+        }
+    }
+}
+
 pub(super) struct Poses {
-    fields: Vec<Field>,
+    artwork: Vec<Artwork>,
 }
 
 impl Pose {
@@ -88,14 +122,18 @@ impl Poses {
             .iter()
             .map(|pose| {
                 image::load_from_memory(pose.bundled())
-                    .map(|image| Field::sample(&image.to_rgba8()))
+                    .map(|image| Artwork::new(image.into_rgba8()))
             })
             .collect::<Result<Vec<_>, _>>()
-            .map(|fields| Self { fields })
+            .map(|artwork| Self { artwork })
     }
 
     fn field(&self, pose: Pose) -> &Field {
-        &self.fields[pose as usize]
+        &self.artwork[pose as usize].field
+    }
+
+    pub(super) fn portrait(&self, pose: Pose) -> Arc<RenderImage> {
+        self.artwork[pose as usize].portrait.clone()
     }
 
     pub(super) fn touch(&self, shot: Shot, u: f32, v: f32) -> Touch {
@@ -120,6 +158,44 @@ mod tests {
 
     static POSES: LazyLock<Poses> =
         LazyLock::new(|| Poses::bundled().expect("the bundled poses decode"));
+
+    #[test]
+    fn corner_portraits_keep_the_eyes_and_silhouette_without_the_green_screen() {
+        for pose in Pose::ALL {
+            let portrait = POSES.portrait(pose);
+            let pixels = portrait.as_bytes(0).unwrap().as_chunks::<4>().0;
+            assert_eq!(pixels[0], [0; 4]);
+            assert!(pixels.iter().all(|&[b, g, r, _]| g <= r.max(b)));
+            let eyes = pixels
+                .iter()
+                .filter(|&&[b, g, r, a]| a == 255 && b.min(g).min(r) > 220)
+                .count();
+            assert!(eyes > pixels.len() / 25, "{pose:?}");
+            assert!(
+                pixels
+                    .iter()
+                    .any(|&[b, _, r, a]| a == 255 && b > 180 && r < 80)
+            );
+            assert!(portrait.as_bytes(0) != POSES.portrait(pose.after(1)).as_bytes(0));
+        }
+    }
+
+    #[test]
+    fn landing_mid_morph_chooses_the_nearer_complete_pose() {
+        for pose in Pose::ALL {
+            for step in 0..STEPS {
+                let shot = Shot::Morph { from: pose, step };
+                assert_eq!(
+                    shot.portrait(),
+                    if step < STEPS / 2 {
+                        pose
+                    } else {
+                        pose.after(1)
+                    }
+                );
+            }
+        }
+    }
 
     fn grid() -> impl Iterator<Item = (f32, f32)> {
         (0..40).flat_map(|y| (0..40).map(move |x| ((x as f32 + 0.5) / 40., (y as f32 + 0.5) / 40.)))

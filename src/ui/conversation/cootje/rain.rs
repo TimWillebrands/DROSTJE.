@@ -236,7 +236,7 @@ impl Automaton {
                             may_turn: true,
                         }
                     } else {
-                        Heading::Seeking
+                        Heading::Seeking { across: 0 }
                     };
                     let length = tuning.length(6 + (roll >> 8) % 20) as u16;
                     self.next.arrive(column, Head { heading, length });
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn a_lone_tracer_in_a_large_dry_pane_probes_only_its_neighborhood() {
         let mut grid = grid(256, 200);
-        drop_at(&mut grid, 120, 45, Heading::Seeking, 3);
+        drop_at(&mut grid, 120, 45, Heading::Seeking { across: 0 }, 3);
         grid.step(false, Rain::default(), |x, y| {
             assert!(x.abs_diff(120) <= 1 && y.abs_diff(45) <= 1);
             false
@@ -366,7 +366,7 @@ mod tests {
         let edge = |x, y| (y == 1 && (0..=2).contains(&x)) || (x, y) == (3, 2);
         let rain = Rain::default().with(RainKnob::TracerTrail, 2.);
         let mut grid = grid(5, 5);
-        drop_at(&mut grid, 0, 0, Heading::Seeking, 3);
+        drop_at(&mut grid, 0, 0, Heading::Seeking { across: 0 }, 3);
         for (x, y) in [(0, 1), (1, 1), (2, 1), (3, 2), (3, 3), (3, 4)] {
             grid.step(false, rain, edge);
             assert!(grid.at(x, y).head);
@@ -377,6 +377,38 @@ mod tests {
         assert_eq!(grid.at(2, 1).tracer, 0);
         grid.step(false, rain, edge);
         assert!(grid.wet().all(|(_, _, f)| !f.head));
+    }
+
+    #[test]
+    fn a_tracer_keeps_its_direction_when_it_lands_on_another_flat_edge() {
+        for (start, next, onward, end) in [(1, 2, 4, 5), (5, 4, 2, 1)] {
+            let edge = |x, y| match y {
+                1 => (start.min(3)..=start.max(3)).contains(&(x as usize)),
+                4 | 7 => (1..=5).contains(&x),
+                _ => false,
+            };
+            let mut grid = grid(7, 9);
+            drop_at(&mut grid, start, 0, Heading::Seeking { across: 0 }, 3);
+            for (x, y) in [
+                (start, 1),
+                (next, 1),
+                (3, 1),
+                (3, 2),
+                (3, 3),
+                (3, 4),
+                (onward, 4),
+                (end, 4),
+                (end, 5),
+                (end, 6),
+                (end, 7),
+                (end, 8),
+            ] {
+                grid.step(false, Rain::default(), edge);
+                let fall = grid.at(x, y);
+                assert!(fall.head, "expected the drop at ({x}, {y})");
+                assert_eq!(fall.tracer, 255);
+            }
+        }
     }
 
     #[test]

@@ -129,6 +129,7 @@ fn render_content(
         );
     };
     let session = state.conversations.get(&id);
+    let mut text_background = None;
     if !thread.archived && !project.archived {
         let started = thread.execution_started
             || thread.submission.is_some()
@@ -139,16 +140,24 @@ fn render_content(
                     .any(|message| matches!(message.role.as_str(), "user" | "assistant"))
             });
         let rain = Rain::from_setting(state.snapshot.settings.get(RAIN_SETTING));
+        let mascot = (!started || super::corner_cootje_enabled(state))
+            .then(|| Cootje::thread(rain, started));
+        text_background = mascot
+            .as_ref()
+            .and_then(|mascot| mascot.text_background(cx));
         history = history
             .relative()
             .debug_selector(|| "conversation-history".into())
             .child(
-                div().absolute().inset_0().overflow_hidden().children(
-                    (!started || super::corner_cootje_enabled(state))
-                        .then(|| Cootje::thread(rain, started)),
-                ),
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .children(mascot),
             );
     }
+    let shield_text =
+        |view: Div| view.when_some(text_background, |view, color| view.text_bg(color));
     let active = state.active_threads.contains(&id);
     let host_reason = state.thread_host_selection_reason(id).or_else(|| {
         (state.selected_thread != Some(id)).then(|| "Select this Conversation first.".to_owned())
@@ -202,11 +211,16 @@ fn render_content(
         }
         statuses = session.statuses.values().cloned().collect();
         history = history.child(
-            div().relative().flex_1().min_h(rems(4.)).min_w_0().child(
-                transcript
-                    .clone()
-                    .cached(StyleRefinement::default().absolute().size_full()),
-            ),
+            shield_text(div())
+                .relative()
+                .flex_1()
+                .min_h(rems(4.))
+                .min_w_0()
+                .child(
+                    transcript
+                        .clone()
+                        .cached(StyleRefinement::default().absolute().size_full()),
+                ),
         );
         if state.is_untouched(thread) && state.switch_harness_reason_for(id).is_none() {
             let switch = owner.clone();
@@ -241,7 +255,10 @@ fn render_content(
             ));
         }
         for request in session.requests.values() {
-            history = history.child(inset(request_card(id, &thread.harness, request, owner, cx)));
+            history = history.child(inset(
+                request_card(id, &thread.harness, request, owner, cx)
+                    .when_some(text_background, |card, color| card.bg(color)),
+            ));
         }
         for (index, (key, lines)) in session.widgets.iter().enumerate() {
             if key.starts_with("Proposed editor replacement") {
@@ -270,7 +287,7 @@ fn render_content(
             let folded_key = format!("widget-folded:{id}:{key}");
             let folded = is_expanded(owner, &folded_key, cx);
             history = history.child(inset(
-                v_flex()
+                shield_text(v_flex())
                     .w_full()
                     .min_w_0()
                     .gap_1()
@@ -298,7 +315,7 @@ fn render_content(
         }
         let dock = dock_contents(&transcript.read(cx).dock, session);
         if let Some(dock) = sticky_dock(id, &dock, owner, cx) {
-            history = history.child(dock);
+            history = history.child(inset(shield_text(dock)));
         }
         if let Some(pane) = owner
             .upgrade()
@@ -316,7 +333,7 @@ fn render_content(
             ));
         }
     } else {
-        history = history.child(div().flex_1().p_4().child(if thread.archived {
+        history = history.child(shield_text(div()).flex_1().p_4().child(if thread.archived {
             "Archived conversation has no provider history.".into()
         } else {
             format!(

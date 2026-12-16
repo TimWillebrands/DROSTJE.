@@ -292,3 +292,95 @@ fn a_long_model_list_is_searched_from_the_keyboard_in_a_menu_wider_than_its_trig
         })
     );
 }
+
+#[gpui_kit::test]
+fn the_corner_portrait_scales_inside_history_and_leaves_the_keyboard_free(cx: &mut TestAppContext) {
+    use gpui_kit::VisualTestContext;
+    use serde_json::json;
+
+    let f = open(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let portrait = |cx: &mut TestAppContext| {
+        frames(cx, &f);
+        VisualTestContext::from_window(f.window, cx).debug_bounds("cootje-portrait")
+    };
+    assert!(portrait(cx).is_none());
+    f.state.update(cx, |state, cx| {
+        let mut thread = state.thread().unwrap().clone();
+        thread.execution_started = true;
+        state.save_thread(thread);
+        let session = state.conversations.get_mut(&f.thread).unwrap();
+        session
+            .messages
+            .push(std::sync::Arc::new(crate::harness::Message {
+                id: "reply".into(),
+                role: "assistant".into(),
+                content: vec![crate::harness::ContentBlock::Text(
+                    "The build passed.".into(),
+                )],
+                raw: None,
+                tool_call_id: None,
+                error: false,
+                exit_code: None,
+            }));
+        session.transcript_revision += 1;
+        cx.notify();
+    });
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        cx.update_window(f.window, |_, window, cx| {
+            Theme::change(mode, Some(window), cx)
+        })
+        .unwrap();
+        cx.simulate_window_resize(f.window, size(px(1100.), px(720.)));
+        let mut previous = px(0.);
+        for scale in [60, 100, 150] {
+            f.state.update(cx, |state, cx| {
+                state.set_setting(super::RAIN_SETTING, json!({"size": scale}));
+                cx.notify();
+            });
+            let face = portrait(cx).expect("a started Conversation shows the portrait");
+            let history = VisualTestContext::from_window(f.window, cx)
+                .debug_bounds("conversation-history")
+                .unwrap();
+            assert!(face.size.width > previous);
+            assert_eq!(face.size.width, face.size.height);
+            assert!(history.contains(&face.origin) && history.contains(&face.bottom_right()));
+            previous = face.size.width;
+        }
+        let prose = VisualTestContext::from_window(f.window, cx)
+            .debug_bounds("transcript-prose")
+            .unwrap();
+        cx.update_window(f.window, |_, window, cx| {
+            let prose = prose.scale(window.scale_factor());
+            let background = Theme::global(cx).background.opacity(0.92).into();
+            assert!(
+                window.painted_quads().iter().any(|quad| {
+                    quad.background == background
+                        && prose.contains(&quad.bounds.center())
+                        && quad.bounds.size.width < prose.size.width
+                }),
+                "only the text line should mask the portrait"
+            );
+        })
+        .unwrap();
+    }
+    let before = portrait(cx).unwrap();
+    let width = VisualTestContext::from_window(f.window, cx)
+        .debug_bounds("conversation-history")
+        .unwrap()
+        .size
+        .width;
+    cx.simulate_keystrokes(f.window, "secondary-b");
+    let after = portrait(cx).unwrap();
+    assert_eq!(before.size, after.size);
+    let history = VisualTestContext::from_window(f.window, cx)
+        .debug_bounds("conversation-history")
+        .unwrap();
+    assert_ne!(width, history.size.width, "the keyboard toggled Projects");
+    assert!(history.contains(&after.bottom_right()));
+    f.state.update(cx, |state, cx| {
+        state.set_setting(super::RAIN_SETTING, json!({"opacity": 0}));
+        cx.notify();
+    });
+    assert!(portrait(cx).is_none());
+}

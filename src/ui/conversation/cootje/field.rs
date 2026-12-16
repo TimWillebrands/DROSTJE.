@@ -20,7 +20,7 @@ pub(super) struct Field {
     samples: Box<[[u8; 3]]>,
 }
 
-fn keyed_out(pixel: [u8; 4]) -> bool {
+pub(super) fn keyed_out(pixel: [u8; 4]) -> bool {
     let [red, green, blue, alpha] = pixel.map(i32::from);
     alpha < 128 || (green > red + KEY_MARGIN && green > blue + KEY_MARGIN)
 }

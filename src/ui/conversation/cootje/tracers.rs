@@ -3,7 +3,7 @@ use super::rain::noise;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Heading {
     Straight,
-    Seeking,
+    Seeking { across: i8 },
     Following { across: i8, may_turn: bool },
 }
 
@@ -16,21 +16,18 @@ impl Heading {
     ) -> (isize, isize, Self) {
         let x = column as isize;
         let y = row as isize;
-        let follow = |dx: i8, dy: isize, across: i8| {
-            (
-                x + isize::from(dx),
-                y + dy,
-                Self::Following {
-                    across,
-                    may_turn: dy != 0,
-                },
-            )
-        };
         match self {
             Self::Straight => (x, y + 1, self),
-            Self::Seeking => {
+            Self::Seeking { across } => {
                 if edge(x, y + 1) {
-                    follow(0, 1, 0)
+                    (
+                        x,
+                        y + 1,
+                        Self::Following {
+                            across,
+                            may_turn: across == 0,
+                        },
+                    )
                 } else {
                     (x, y + 1, self)
                 }
@@ -50,11 +47,16 @@ impl Heading {
                 };
                 let count = if across != 0 && !may_turn { 4 } else { 5 };
                 for &(dx, dy) in &options[..count] {
-                    if edge(x + isize::from(dx), y + dy) {
-                        return follow(dx, dy, if dx == 0 { across } else { dx });
+                    let next_x = x + isize::from(dx);
+                    if edge(next_x, y + dy) {
+                        let heading = Self::Following {
+                            across: if dx == 0 { across } else { dx },
+                            may_turn: dy != 0,
+                        };
+                        return (next_x, y + dy, heading);
                     }
                 }
-                (x, y + 1, Self::Seeking)
+                (x, y + 1, Self::Seeking { across })
             }
         }
     }
