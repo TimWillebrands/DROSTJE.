@@ -77,6 +77,35 @@ Onder de composer zie je de werkruimte en branch. Daar kun je ook van branch wis
 
 Worktrees die je buiten DROSTJE. hebt gemaakt, bijvoorbeeld met `git worktree add` of een ander agent-programma, vind je in hetzelfde menu onder **Other worktrees**. DROSTJE. ruimt zo'n worktree nooit vanzelf op en hernoemt zijn branch niet. Met **Remove worktree** verwijder je hem zelf; de branch blijft dan bestaan.
 
+### Een PR toelichten in SEINTJE.
+
+Geef je eigen Conversation een MCP-server voor een gewone Azure DevOps-PR.
+Je moet reviewer zijn in de SEINTJE-werkruimte. Maak in **Agent access** een
+kort geldige sleutel met **Ask before changes**. Geef alleen dit serverproces
+`SEINTJE_MCP_URL` (de volledige HTTPS-URL van `/v1/mcp`) en
+`SEINTJE_MCP_TOKEN` (via de geheime opslag van je harness). Gebruik per
+wijziging een eigen privémap buiten de Project-map, bijvoorbeeld met `mktemp -d`.
+Configureer in je harness deze stdio-server:
+
+```sh
+python3 /pad/naar/drost/tools/feedback/mcp_server.py --review-board /pad/naar/privémap
+```
+
+Vraag in de Conversation om `review_board_guide` te lezen en tijdens het werk
+met `capture_review_evidence` alleen gekozen testresultaten en beslissingen
+vast te leggen. Bewaar een schermafbeelding uit de browser of een korte opname
+in de privémap en geef de bestandsnaam mee (`screenshot`: PNG/JPEG,
+`recording`: WebM/MP4). Controleer eerst of er geen gevoelige gegevens in
+beeld zijn. Via `list_review_evidence` kun je later verdergaan.
+
+Laat de agent de gekozen verwijzingen in een walkthrough opnemen.
+`validate_review_board` stuurt de selectie al naar SEINTJE om de codeverwijzingen
+op de actuele PR-versie te controleren. Het gesprek zelf gaat niet mee.
+`publish_review_board` vraagt je eerst om goedkeuring in **Agent access**.
+Bekijk daar ook de beelden. Er start geen extra agent en de PR verandert niet.
+Bewaar de bestanden ongewijzigd tot de aanvraag is verstuurd en verwijder
+daarna de privémap als je die niet meer nodig hebt.
+
 ### Factory
 
 Een Factory thread start een run voor een Azure DevOps User Story of een PRD/issues-map. **Check readiness** controleert of alles klaarstaat; **Start run** start het werk. Daarna volg je de events en resultaten in de thread.
