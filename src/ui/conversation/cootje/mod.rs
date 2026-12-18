@@ -1,6 +1,8 @@
 mod drip;
+mod drizzle;
 mod edges;
 mod field;
+mod portrait;
 mod poses;
 mod rain;
 mod scene;
@@ -10,7 +12,7 @@ mod tuning;
 pub(in crate::ui) use poses::Pose;
 pub(in crate::ui) use tuning::{RAIN_SETTING, Rain, RainKnob};
 
-use crate::ui::theme;
+use crate::{model::ThreadId, ui::theme};
 use gpui_kit::{component::ActiveTheme, *};
 use poses::{CYCLE_TICKS, Poses, STEPS, Shot};
 use scene::{Ink, Plate, Polarity, Stage};
@@ -23,7 +25,7 @@ use std::{
 
 const FPS: f32 = 12.;
 const TEXT_REMS: f32 = 0.75;
-const PORTRAIT_REMS: f32 = 8.5;
+const PORTRAIT_REMS: f32 = 7.5;
 const LINE_HEIGHT: f32 = 1.1;
 const CACHED_PLATES: usize = 4;
 const WHITE_STEPS: usize = 16;
@@ -85,6 +87,7 @@ struct Look {
     figure_scale: f32,
     perch_height: Pixels,
     opacity: f32,
+    placement: Placement,
     body: Hsla,
     pale: Hsla,
     polarity: Polarity,
@@ -107,7 +110,7 @@ enum Moment {
     Landing {
         tick: u64,
         progress: f32,
-        pose: Pose,
+        shot: Shot,
         runoff: Option<LastRain>,
     },
 }
@@ -228,6 +231,7 @@ struct Weather {
     cells: rain::Automaton,
     stepped_at: Option<u64>,
     last_rain: Option<LastRain>,
+    perched_at: Option<u64>,
 }
 
 impl Weather {
@@ -269,13 +273,13 @@ fn paint(
     let aspect = metrics.cell.width / metrics.cell.height;
     let stage = Stage::scaled(columns, rows, aspect, look.upper_share, look.figure_scale);
     let (stage, shot) = match moment {
-        Moment::Landing { progress, pose, .. } => (
+        Moment::Landing { progress, shot, .. } => (
             stage.land(
                 aspect,
                 (look.perch_height / metrics.cell.height).round() as usize,
                 progress,
             ),
-            Shot::Hold(pose),
+            shot,
         ),
         Moment::Figure { shot, .. } | Moment::Raining { shot, .. } => (stage, shot),
     };
@@ -292,8 +296,11 @@ fn paint(
     let colors = palette(look);
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         let mut put = |column: usize, row: usize, ink: Ink| {
-            let Some(Some((face, glyph))) = metrics.glyphs.get(usize::from(ink.glyph - b' '))
-            else {
+            let mark = match look.placement {
+                Placement::Welcome => ink.glyph,
+                Placement::Center | Placement::Corner | Placement::Drizzle(_) => ink.stipple(),
+            };
+            let Some(Some((face, glyph))) = metrics.glyphs.get(usize::from(mark - b' ')) else {
                 return;
             };
             let _ = window.paint_glyph(
@@ -318,6 +325,7 @@ fn paint(
             } => {
                 let mut weather = look.weather.read(cx).borrow_mut();
                 weather.advance((columns, rows), tick, true, tuning, &plate);
+                weather.perched_at = None;
                 weather.last_rain = Some(LastRain {
                     shot,
                     tick,
@@ -355,34 +363,63 @@ fn perch(
     animate: bool,
     cx: &App,
 ) -> AnyElement {
-    let (last, dry) = {
-        let weather = look.weather.read(cx).borrow();
-        (weather.last_rain, weather.cells.is_empty())
+    let tick = rain_tick();
+    let (last, dry, elapsed) = {
+        let mut weather = look.weather.read(cx).borrow_mut();
+        let elapsed = tick - *weather.perched_at.get_or_insert(tick);
+        (weather.last_rain, weather.cells.is_empty(), elapsed)
     };
-    let tick = if animate { rain_tick() } else { 0 };
+    let pose = last.map_or(entrance, |rain| rain.shot.nearest_pose());
     let progress = last.filter(|_| animate).map_or(1., |rain| {
-        ((tick - rain.tick) as f32 / (0.42 * FPS)).min(1.)
+        ((tick - rain.tick) as f32 / (0.65 * FPS)).min(1.)
     });
     let moment = Moment::Landing {
-        pose: last.map_or(entrance, |rain| rain.shot.nearest_pose()),
+        shot: if animate {
+            poses::cycling(pose, elapsed)
+        } else {
+            Shot::Hold(pose)
+        },
         tick,
-        progress,
+        progress: 1. - (1. - progress).powi(2),
         runoff: last.filter(|_| animate && !dry),
     };
+    let stage = stage.child(backdrop(look, poses, moment));
     if !animate {
-        return stage
-            .child(backdrop(look, poses, moment))
-            .into_any_element();
+        return stage.into_any_element();
     }
+    let wait = if progress >= 1. && dry {
+        poses::ticks_until_change(elapsed)
+    } else {
+        1
+    };
     stage
         .with_animation(
             "cootje-perched",
             Animation::new(ticks(CYCLE_TICKS))
                 .repeat()
-                .with_max_fps(FPS),
-            move |stage, _| stage.child(backdrop(look.clone(), poses.clone(), moment)),
+                .with_max_fps(FPS / wait as f32),
+            |stage, _| stage,
         )
         .into_any_element()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Placement {
+    Welcome,
+    Center,
+    Corner,
+    Drizzle(u64),
+}
+
+impl Placement {
+    fn opacity(self) -> f32 {
+        match self {
+            Self::Welcome => 1.,
+            Self::Center => 0.18,
+            Self::Corner => 0.16,
+            Self::Drizzle(_) => 0.115,
+        }
+    }
 }
 
 #[derive(IntoElement)]
@@ -390,7 +427,7 @@ pub(in crate::ui) struct Cootje {
     entrance: Pose,
     upper_share: Option<f32>,
     tuning: Rain,
-    perched: bool,
+    placement: Placement,
 }
 
 impl Cootje {
@@ -399,16 +436,22 @@ impl Cootje {
             entrance,
             upper_share: None,
             tuning: rain,
-            perched: false,
+            placement: Placement::Welcome,
         }
     }
 
-    pub(super) fn thread(tuning: Rain, perched: bool) -> Self {
+    pub(super) fn thread(tuning: Rain, started: bool, focused: bool, id: ThreadId) -> Self {
         Self {
-            entrance: Pose::Scribe,
+            entrance: if started { Pose::Wave } else { Pose::Scribe },
             upper_share: None,
             tuning,
-            perched,
+            placement: if !focused {
+                Placement::Drizzle(id.as_u64_pair().0)
+            } else if started {
+                Placement::Corner
+            } else {
+                Placement::Center
+            },
         }
     }
 
@@ -424,9 +467,12 @@ impl Cootje {
 
 impl RenderOnce for Cootje {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let opacity = self.tuning.get(RainKnob::Opacity) as f32 / 100.;
+        let opacity = self.placement.opacity() * self.tuning.get(RainKnob::Opacity) as f32 / 100.;
         if opacity == 0. {
             return div().size_full().into_any_element();
+        }
+        if let Placement::Drizzle(seed) = self.placement {
+            return drizzle::render(seed, self.tuning, opacity, window, cx);
         }
         let stage = div().debug_selector(|| "cootje".into()).size_full();
         let scale = self.tuning.get(RainKnob::Size) as f32 / 100.;
@@ -443,27 +489,33 @@ impl RenderOnce for Cootje {
         };
         let mut face = font(cx.theme().mono_font_family.clone());
         face.features = FontFeatures::disable_ligatures();
+        let body = theme::signature(cx);
         let look = Look {
             face,
             size: window.rem_size() * TEXT_REMS,
             figure_scale: scale,
             perch_height: window.rem_size() * (PORTRAIT_REMS * scale),
             opacity,
-            body: theme::signature(cx),
-            pale: cx.theme().foreground,
+            placement: self.placement,
+            body,
+            pale: if self.placement == Placement::Welcome {
+                cx.theme().foreground
+            } else {
+                blend(body, cx.theme().foreground, 0.55)
+            },
             polarity,
             upper_share: self.upper_share,
             weather,
         };
         let entrance = self.entrance;
-        let Some(poses) = poses(cx) else {
-            return stage.into_any_element();
-        };
         let animate = !cx.reduce_motion() && window.is_window_active();
         if !animate {
             look.weather.read(cx).borrow_mut().stepped_at = None;
         }
-        if self.perched {
+        let Some(poses) = poses(cx) else {
+            return stage.into_any_element();
+        };
+        if self.placement == Placement::Corner {
             return perch(stage, look, poses, entrance, animate, cx);
         }
         if !animate {
@@ -529,7 +581,23 @@ pub(in crate::ui) fn portrait_bounds(grid: Bounds<Pixels>, cx: &mut App) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{CYCLE_TICKS, PRINTABLE, tick_at};
+    use super::{CYCLE_TICKS, Cootje, PRINTABLE, Placement, Rain, ThreadId, tick_at};
+
+    #[test]
+    fn only_a_focused_conversation_has_a_figure_and_all_conversations_are_muted() {
+        let id = ThreadId::new_v4();
+        let placement =
+            |started, focused| Cootje::thread(Rain::default(), started, focused, id).placement;
+        assert!(matches!(placement(false, true), Placement::Center));
+        assert!(matches!(placement(true, true), Placement::Corner));
+        for started in [false, true] {
+            let rain = placement(started, false);
+            assert!(matches!(rain, Placement::Drizzle(_)));
+            let figure = placement(started, true).opacity();
+            assert!(rain.opacity() > 0. && rain.opacity() < figure);
+            assert!(figure <= 0.2 * Placement::Welcome.opacity());
+        }
+    }
 
     #[test]
     fn every_printable_glyph_can_be_painted() {

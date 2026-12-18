@@ -227,6 +227,11 @@ async fn keyboard_focus_moves_visibly_between_draft_and_projects(cx: &mut TestAp
 #[ignore = "requires disposable DROSTJE_RUNTIME_FIXTURE; split-pane navigation into Projects"]
 async fn pane_navigation_reaches_projects_and_selects_a_thread(cx: &mut TestAppContext) {
     let fixture = open_fixture(cx, None).await;
+    cx.update(|cx| cx.set_reduce_motion(false));
+    cx.update_window(fixture.window.into(), |_, window, _| {
+        window.activate_window()
+    })
+    .unwrap();
     let press = |cx: &mut TestAppContext, key: &str| {
         cx.update_window(fixture.window.into(), |_, window, cx| window.press(key, cx))
             .unwrap();
@@ -395,8 +400,41 @@ async fn pane_navigation_reaches_projects_and_selects_a_thread(cx: &mut TestAppC
             "{keys} must stay at the edge, not jump to Projects"
         );
     }
-    for expected in [Region::Thread, Region::Thread, Region::Projects] {
+    for target in [Some(middle), Some(threads[0]), None] {
+        let expected = if target.is_some() {
+            Region::Thread
+        } else {
+            Region::Projects
+        };
         press(cx, "secondary-alt-h");
+        cx.update_window(fixture.window.into(), |_, window, cx| {
+            window.render_frame(cx)
+        })
+        .unwrap();
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let figure = visual.debug_bounds("cootje");
+        let rain = visual
+            .debug_bounds("conversation-drizzle")
+            .expect("unfocused Conversations keep the rain");
+        if let Some(id) = target {
+            let pane = cx
+                .update_window(fixture.window.into(), |_, window, _| {
+                    window
+                        .find(gpui_kit::SharedString::from(format!("Thread:{id}")))
+                        .bounds()
+                })
+                .unwrap();
+            assert!(
+                pane.contains(
+                    &figure
+                        .expect("the focused Conversation keeps COOTJE")
+                        .center()
+                )
+            );
+            assert!(!pane.contains(&rain.center()));
+        } else {
+            assert!(figure.is_none(), "Projects has focus");
+        }
         assert_eq!(
             update_workspace(
                 cx,

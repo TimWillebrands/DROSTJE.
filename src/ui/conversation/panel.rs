@@ -36,18 +36,6 @@ use gpui_kit::{
 };
 use std::time::SystemTime;
 
-pub(in crate::ui) fn render(
-    state: &AppState,
-    id: ThreadId,
-    owner: &WeakEntity<Workspace>,
-    scroll: &ScrollHandle,
-    transcript: &Entity<TranscriptView>,
-    network: Option<&Entity<crate::ui::network::NetworkPanel>>,
-    cx: &App,
-) -> AnyElement {
-    render_content(state, id, owner, scroll, transcript, network, cx)
-}
-
 fn frame(
     layout: crate::ui::workspace::thread_sidebar::SidebarLayout,
     root: Stateful<Div>,
@@ -65,15 +53,16 @@ fn frame(
     root.child(layout.wrap(content, sidebar)).into_any_element()
 }
 
-fn render_content(
+pub(in crate::ui) fn render(
     state: &AppState,
-    id: ThreadId,
+    focused: bool,
     owner: &WeakEntity<Workspace>,
     output_scroll: &ScrollHandle,
     transcript: &Entity<TranscriptView>,
     network: Option<&Entity<crate::ui::network::NetworkPanel>>,
     cx: &App,
 ) -> AnyElement {
+    let id = transcript.read(cx).id;
     let drop_owner = owner.clone();
     let sidebar = crate::ui::workspace::thread_sidebar::render(
         state,
@@ -140,11 +129,11 @@ fn render_content(
                     .any(|message| matches!(message.role.as_str(), "user" | "assistant"))
             });
         let rain = Rain::from_setting(state.snapshot.settings.get(RAIN_SETTING));
-        let mascot = (!started || super::corner_cootje_enabled(state))
-            .then(|| Cootje::thread(rain, started));
-        text_background = mascot
+        let backdrop = (!started || super::corner_cootje_enabled(state))
+            .then(|| Cootje::thread(rain, started, focused, id));
+        text_background = backdrop
             .as_ref()
-            .and_then(|mascot| mascot.text_background(cx));
+            .and_then(|backdrop| backdrop.text_background(cx));
         history = history
             .relative()
             .debug_selector(|| "conversation-history".into())
@@ -153,7 +142,7 @@ fn render_content(
                     .absolute()
                     .inset_0()
                     .overflow_hidden()
-                    .children(mascot),
+                    .children(backdrop),
             );
     }
     let shield_text =

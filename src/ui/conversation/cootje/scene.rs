@@ -2,6 +2,7 @@ use super::{
     drip::drip,
     edges::Edges,
     field::Touch,
+    portrait::{Portrait, Stroke},
     poses::{Poses, Shot},
     rain::{self, Automaton, Fall},
     tuning::Rain,
@@ -24,17 +25,18 @@ pub(super) enum Polarity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Ink {
     pub(super) glyph: u8,
+    stroke: u8,
     pub(super) white: u8,
     pub(super) strength: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Figure {
+    portrait_mix: u8,
     left: usize,
     top: usize,
     columns: usize,
     rows: usize,
-    portrait: bool,
 }
 
 impl Figure {
@@ -53,6 +55,7 @@ pub(super) struct Stage {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Shade {
+    stroke: u8,
     glow: u8,
     cover: u8,
     covered: u8,
@@ -87,41 +90,26 @@ impl Polarity {
     }
 }
 
-fn portrait_index(cell: usize, span: usize, source: usize, eyes: std::ops::Range<usize>) -> usize {
-    let sample = |i, count, length| (2 * i + 1) * length / (2 * count);
-    if span >= source || span < eyes.len() {
-        return sample(cell, span, source);
-    }
-    let start = (span - eyes.len()) / 2;
-    let end = start + eyes.len();
-    if cell < start {
-        sample(cell, start, eyes.start)
-    } else if cell < end {
-        eyes.start + (cell - start)
-    } else {
-        eyes.end + sample(cell - end, span - end, source - eyes.end)
-    }
-}
-
 impl Shade {
-    fn portrait(mark: u8) -> Self {
-        let (glow, pale) = match mark {
-            b'#' => (255, 255),
-            b'+' => (184, 0),
-            b'.' => (96, 0),
-            _ => return Self::default(),
+    fn blend_portrait(self, stroke: Stroke, amount: u8) -> Self {
+        let mix = |from: u8, to: u8| {
+            ((u32::from(from) * u32::from(255 - amount) + u32::from(to) * u32::from(amount)) / 255)
+                as u8
         };
+        let cover = if stroke.glow == 0 { 0 } else { 255 };
         Self {
-            glow,
-            pale,
-            cover: 255,
-            covered: 255,
-            edge: glow,
+            stroke: stroke.glyph,
+            glow: mix(self.glow, stroke.glow),
+            cover: mix(self.cover, cover),
+            covered: mix(self.covered, cover),
+            pale: mix(self.pale, stroke.pale),
+            edge: mix(self.edge, stroke.glow),
         }
     }
 
     fn of(touch: Touch, polarity: Polarity) -> Self {
         Self {
+            stroke: 0,
             glow: polarity.glow(touch).min(255) as u8,
             cover: touch.covered.max(touch.rim),
             covered: touch.covered,
@@ -181,9 +169,24 @@ impl Lighting {
 }
 
 impl Ink {
-    fn at(column: usize, row: usize, tick: u64, (strength, white): (u8, u8)) -> Self {
+    pub(super) fn stipple(self) -> u8 {
+        if self.stroke != 0 {
+            return self.stroke;
+        }
+        match self.strength {
+            0..=60 => b'.',
+            61..=104 => b':',
+            105..=162 => b'+',
+            163..=199 => b'*',
+            200..=235 => b'x',
+            _ => b'#',
+        }
+    }
+
+    fn at(column: usize, row: usize, tick: u64, (strength, white): (u8, u8), stroke: u8) -> Self {
         Self {
             glyph: rain::glyph(column, row, tick, strength),
+            stroke,
             white,
             strength,
         }
@@ -236,22 +239,14 @@ impl Stage {
             return self;
         }
         let start = self.figure.unwrap_or(Figure {
+            portrait_mix: 0,
             left: columns / 2,
             top: rows / 2,
             columns: 0,
             rows: 0,
-            portrait: false,
         });
         let right = columns.saturating_sub(1);
-        let perch = Self::layout(
-            right,
-            rows.min(perch_rows),
-            cell_aspect,
-            None,
-            1,
-            FIGURE_SHARE,
-        )
-        .figure;
+        let perch = Self::layout(right, rows.min(perch_rows), cell_aspect, None, 1, 1.).figure;
         let (width, height) = perch.map_or((0, 0), |f| (f.columns, f.rows));
         let lerp = |from: usize, to: usize| {
             (from as f32 + (to as f32 - from as f32) * progress).round() as usize
@@ -262,11 +257,11 @@ impl Stage {
         let height = lerp(start.rows, height).min(rows - top);
         Self {
             figure: (width > 0 && height > 0).then_some(Figure {
+                portrait_mix: ((progress - 0.7) / 0.3 * 255.).round() as u8,
                 left,
                 top,
                 columns: width,
                 rows: height,
-                portrait: progress >= 1.,
             }),
             ..self
         }
@@ -292,18 +287,18 @@ impl Stage {
             columns,
             rows,
             figure: fits.then(|| Figure {
+                portrait_mix: 0,
                 left: (columns - figure_columns) / 2,
                 top: (region - figure_rows) / 2,
                 columns: figure_columns,
                 rows: figure_rows,
-                portrait: false,
             }),
         }
     }
 
     #[cfg(all(test, feature = "runtime-qa"))]
     pub(super) fn portrait_cells(self) -> Option<(usize, usize, usize, usize)> {
-        self.figure.filter(|f| f.portrait)?;
+        self.figure.filter(|f| f.portrait_mix == 255)?;
         self.figure_cells()
     }
 
@@ -317,19 +312,12 @@ impl Stage {
         let mut shades = Vec::new();
         if let Some(f) = self.figure {
             shades.reserve_exact(f.columns * f.rows);
-            let portrait = f.portrait.then(|| shot.nearest_pose().portrait());
+            let portrait = Portrait::fit(f.columns, f.rows).filter(|_| f.portrait_mix > 0);
             for row in 0..f.rows {
-                if let Some(portrait) = portrait {
-                    let line = portrait[portrait_index(row, f.rows, portrait.len(), 3..6)];
-                    shades.extend((0..f.columns).map(|column| {
-                        Shade::portrait(line[portrait_index(column, f.columns, line.len(), 4..11)])
-                    }));
-                    continue;
-                }
                 let v = (row as f32 + 0.5) / f.rows as f32;
                 for column in 0..f.columns {
                     let u = (column as f32 + 0.5) / f.columns as f32;
-                    let weight = drip(u, v);
+                    let weight = if f.portrait_mix == 255 { 0 } else { drip(u, v) };
                     let shade = if weight == 0 {
                         Shade::default()
                     } else {
@@ -338,7 +326,12 @@ impl Stage {
                             polarity,
                         )
                     };
-                    shades.push(shade);
+                    shades.push(match &portrait {
+                        Some(portrait) => {
+                            shade.blend_portrait(portrait.at(shot, column, row), f.portrait_mix)
+                        }
+                        None => shade,
+                    });
                 }
             }
         }
@@ -394,7 +387,7 @@ impl Plate {
             for (dx, &shade) in line.iter().enumerate() {
                 let column = f.left + dx;
                 if let Some(light) = light(column, row, shade) {
-                    put(column, row, Ink::at(column, row, tick, light));
+                    put(column, row, Ink::at(column, row, tick, light, shade.stroke));
                 }
             }
         }
@@ -424,8 +417,9 @@ impl Plate {
             &mut put,
         );
         for (x, y, fall) in automaton.wet() {
-            if let Some(light) = lighting.wet(self.shade(x, y), fall) {
-                put(x, y, Ink::at(x, y, tick, light));
+            let shade = self.shade(x, y);
+            if let Some(light) = lighting.wet(shade, fall) {
+                put(x, y, Ink::at(x, y, tick, light, shade.stroke));
             }
         }
     }
@@ -442,7 +436,7 @@ mod tests {
     };
     use crate::ui::conversation::cootje::{
         field::Touch,
-        poses::{Pose, Poses, Shot},
+        poses::{Pose, Poses, STEPS, Shot},
         rain::{Automaton, Fall},
         tuning::RainKnob,
     };
@@ -524,40 +518,42 @@ mod tests {
 
     #[test]
     fn rain_and_runoff_paint_wet_sky_and_the_current_figure_once_per_cell() {
-        let stage = Stage::landing(80, 36, ASPECT, 10, 0.5);
-        let plate = stage.plate(&POSES, Shot::Hold(Pose::Scribe), DARK);
-        let tuning = Rain::default();
-        let mut weather = Automaton::default();
-        weather.resize(stage.columns, stage.rows);
-        for _ in 0..96 {
-            weather.step(true, tuning, |x, y| plate.edge(x, y));
-        }
-        for draining in [false, true] {
-            let mut cells = BTreeMap::new();
-            plate.paint_weather(&weather, 96, 255, tuning, draining, |x, y, ink| {
-                assert!(cells.insert((x, y), ink).is_none());
-            });
-            let lighting = Lighting::new(255, tuning, draining);
-            let (mut wet_sky, mut wet_body) = (false, false);
-            for y in 0..stage.rows {
-                for x in 0..stage.columns {
-                    let shade = plate.shade(x, y);
-                    let fall = weather.at(x, y);
-                    let expected = if fall == DRY {
-                        lighting.dry(shade)
-                    } else {
-                        let light = lighting.wet(shade, fall);
-                        wet_sky |= shade.cover == 0 && light.is_some();
-                        wet_body |= shade.cover > 0 && light != lighting.dry(shade);
-                        light
-                    };
-                    assert_eq!(
-                        cells.remove(&(x, y)),
-                        expected.map(|l| Ink::at(x, y, 96, l))
-                    );
-                }
+        for progress in [0.5, 0.9, 1.] {
+            let stage = Stage::landing(80, 36, ASPECT, 10, progress);
+            let plate = stage.plate(&POSES, Shot::Hold(Pose::Scribe), DARK);
+            let tuning = Rain::default();
+            let mut weather = Automaton::default();
+            weather.resize(stage.columns, stage.rows);
+            for _ in 0..96 {
+                weather.step(true, tuning, |x, y| plate.edge(x, y));
             }
-            assert!(cells.is_empty() && wet_sky && wet_body);
+            for draining in [false, true] {
+                let mut cells = BTreeMap::new();
+                plate.paint_weather(&weather, 96, 255, tuning, draining, |x, y, ink| {
+                    assert!(cells.insert((x, y), ink).is_none());
+                });
+                let lighting = Lighting::new(255, tuning, draining);
+                let (mut wet_sky, mut wet_body) = (false, false);
+                for y in 0..stage.rows {
+                    for x in 0..stage.columns {
+                        let shade = plate.shade(x, y);
+                        let fall = weather.at(x, y);
+                        let expected = if fall == DRY {
+                            lighting.dry(shade)
+                        } else {
+                            let light = lighting.wet(shade, fall);
+                            wet_sky |= shade.cover == 0 && light.is_some();
+                            wet_body |= shade.cover > 0 && light != lighting.dry(shade);
+                            light
+                        };
+                        assert_eq!(
+                            cells.remove(&(x, y)),
+                            expected.map(|l| Ink::at(x, y, 96, l, shade.stroke))
+                        );
+                    }
+                }
+                assert!(cells.is_empty() && wet_sky && wet_body);
+            }
         }
     }
 
@@ -631,6 +627,65 @@ mod tests {
     }
 
     #[test]
+    fn the_corner_face_and_all_four_gestures_are_glyphs_on_the_rain_grid() {
+        for polarity in [DARK, Polarity::InkOnPaper] {
+            for rows in 5..=14 {
+                let stage = Stage::landing(100, 54, ASPECT, rows, 1.);
+                let (left, top, width, height) = stage.figure_cells().unwrap();
+                let mut gestures = Vec::new();
+                for pose in Pose::ALL {
+                    let plate = stage.plate(&POSES, Shot::Hold(pose), polarity);
+                    let mut glyphs = BTreeMap::new();
+                    plate.figure(0, |x, y, ink| {
+                        assert!((left..left + width).contains(&x));
+                        assert!((top..top + height).contains(&y));
+                        let glyph = ink.stipple();
+                        assert!(glyph.is_ascii_graphic());
+                        assert!(glyphs.insert((x, y), glyph).is_none());
+                    });
+                    for &mark in b"CO_." {
+                        assert!(
+                            glyphs.values().any(|&g| g == mark),
+                            "{pose:?} at {rows} rows lacks {}",
+                            mark as char
+                        );
+                    }
+                    assert!(!gestures.contains(&glyphs), "{pose:?} at {rows} rows");
+                    gestures.push(glyphs);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_eyes_stay_in_the_same_cells_through_each_change_of_pose() {
+        for rows in 5..=14 {
+            let stage = Stage::landing(100, 54, ASPECT, rows, 1.);
+            let eyes = |shot| {
+                let mut eyes = Vec::new();
+                stage.plate(&POSES, shot, DARK).figure(0, |x, y, ink| {
+                    if ink.white == 255 {
+                        eyes.push((x, y, ink.stipple(), ink.strength));
+                    }
+                });
+                eyes
+            };
+            let face = eyes(Shot::Hold(Pose::Wave));
+            assert!(face.iter().any(|&(_, _, mark, _)| mark == b'C'));
+            assert!(face.iter().any(|&(_, _, mark, _)| mark == b'O'));
+            for from in Pose::ALL {
+                for step in 0..STEPS {
+                    assert_eq!(
+                        face,
+                        eyes(Shot::Morph { from, step }),
+                        "{rows} rows, {from:?} at {step}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn larger_mascots_paint_more_glyphs_on_the_same_grid() {
         for perched in [false, true] {
             let count = |scale| {
@@ -652,48 +707,6 @@ mod tests {
     }
 
     #[test]
-    fn every_portrait_keeps_both_eyes_and_changing_code_on_the_landed_grid() {
-        for perch_rows in 6..=15 {
-            let stage = Stage::landing(120, 60, ASPECT, perch_rows, 1.);
-            let (left, top, columns, rows) = stage.figure_cells().unwrap();
-            let portraits = Pose::ALL.map(|pose| {
-                let plate = stage.plate(&POSES, Shot::Hold(pose), DARK);
-                let frame = |tick| {
-                    let mut cells = BTreeMap::new();
-                    plate.figure(tick, |x, y, ink| {
-                        assert!(ink.glyph.is_ascii_graphic());
-                        assert!((left..left + columns).contains(&x));
-                        assert!((top..top + rows).contains(&y));
-                        assert!(cells.insert((x, y), ink).is_none());
-                    });
-                    cells
-                };
-                let cells = frame(0);
-                let later = frame(60);
-                assert!(cells.keys().eq(later.keys()));
-                assert_ne!(cells, later);
-                if columns <= 15 {
-                    let eye_left = left + (columns - 7) / 2;
-                    let eyes = (top..top + rows).any(|y| {
-                        let bright = |x| {
-                            cells
-                                .get(&(eye_left + x, y))
-                                .is_some_and(|ink| ink.white == 255)
-                        };
-                        [0, 4, 6].into_iter().all(bright)
-                            && [1, 2, 3, 5].into_iter().all(|x| !bright(x))
-                    });
-                    assert!(eyes, "{pose:?} at {columns} by {rows}");
-                }
-                cells
-            });
-            for (ix, portrait) in portraits.iter().enumerate() {
-                assert!(!portraits[..ix].contains(portrait));
-            }
-        }
-    }
-
-    #[test]
     fn landing_interpolates_the_figure_in_cells_without_moving_the_grid() {
         let (columns, rows, perch_rows) = (120, 60, 10);
         let landing = |progress| Stage::landing(columns, rows, ASPECT, perch_rows, progress);
@@ -702,10 +715,7 @@ mod tests {
         let (left, top, width, height) = start.figure_cells().expect("a full figure");
         let (end_left, end_top, end_width, end_height) =
             landing(1.).figure_cells().expect("a perched figure");
-        assert_eq!(
-            end_height,
-            (perch_rows as f32 * super::FIGURE_SHARE) as usize
-        );
+        assert_eq!(end_height, perch_rows);
         assert_eq!(end_left + end_width, columns - 1);
         assert_eq!(end_top + end_height, rows);
         for progress in [0.25, 0.5, 0.75] {

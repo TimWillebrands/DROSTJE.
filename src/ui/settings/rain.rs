@@ -44,7 +44,7 @@ impl SurfaceContent {
             .collect();
         let restore = owner.clone();
         self.group("Rain", &fields, readonly, state, owner)
-            .description("COOTJE on the welcome screen and in Conversations. Code rain appears before the first message; reduced motion holds COOTJE still without rain.")
+            .description("COOTJE appears on the welcome screen and in the focused Conversation. Other Conversations show faint rain. Reduced motion keeps COOTJE still and stops the rain.")
             .item(
                 SettingItem::new(
                     "Defaults",
