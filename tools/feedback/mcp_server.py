@@ -58,8 +58,9 @@ def error(request_id, code, message):
 
 
 class Session:
-    def __init__(self):
+    def __init__(self, boards=None):
         self.phase = "new"
+        self.boards = boards
 
     def handle(self, request):
         if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
@@ -80,15 +81,16 @@ class Session:
             result = {}
         elif method == "initialize" and self.phase == "new":
             result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
-                      "serverInfo": {"name": "feedback", "version": "1"}}
+                      "serverInfo": {"name": "review-board" if self.boards else "feedback", "version": "1"}}
             self.phase = "initializing"
         elif self.phase != "ready":
             return error(rid, -32002, "Handshake incomplete")
-        elif method == "tools/list":
-            result = {"tools": catalog()}
-        elif method == "tools/call":
+        elif method in ("tools/list", "tools/call"):
             try:
-                result = call(params)
+                if self.boards:
+                    result = self.boards.dispatch(method, params)
+                else:
+                    result = {"tools": catalog()} if method == "tools/list" else call(params)
             except ValueError as exc:
                 return error(rid, -32602, str(exc))
             except Exception:
@@ -99,7 +101,13 @@ class Session:
 
 
 def main():
-    session = Session()
+    if len(sys.argv) == 3 and sys.argv[1] == "--review-board":
+        from review_board import Boards
+        session = Session(Boards(sys.argv[2]))
+    elif len(sys.argv) == 1:
+        session = Session()
+    else:
+        sys.exit("Usage: mcp_server.py [--review-board PRIVATE_MEDIA_DIRECTORY]")
     for line in sys.stdin.buffer:
         try:
             request = json.loads(line.decode("utf-8"))
