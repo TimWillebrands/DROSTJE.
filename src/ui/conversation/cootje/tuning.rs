@@ -14,10 +14,11 @@ pub(in crate::ui) enum RainKnob {
     MascotBrightness,
     Size,
     Opacity,
+    CornerOpacity,
 }
 
 impl RainKnob {
-    pub(in crate::ui) const ALL: [Self; 9] = [
+    pub(in crate::ui) const ALL: [Self; 10] = [
         Self::TracerChance,
         Self::TracerTrail,
         Self::Speed,
@@ -27,6 +28,7 @@ impl RainKnob {
         Self::MascotBrightness,
         Self::Size,
         Self::Opacity,
+        Self::CornerOpacity,
     ];
 
     fn ix(self) -> usize {
@@ -40,6 +42,7 @@ impl RainKnob {
             Self::MascotBrightness => 6,
             Self::Size => 7,
             Self::Opacity => 8,
+            Self::CornerOpacity => 9,
         }
     }
 
@@ -54,6 +57,7 @@ impl RainKnob {
             Self::MascotBrightness => "mascot_brightness",
             Self::Size => "size",
             Self::Opacity => "opacity",
+            Self::CornerOpacity => "corner_opacity",
         }
     }
 
@@ -68,6 +72,7 @@ impl RainKnob {
             Self::MascotBrightness => "rain_mascot_brightness",
             Self::Size => "rain_size",
             Self::Opacity => "rain_opacity",
+            Self::CornerOpacity => "rain_corner_opacity",
         }
     }
 
@@ -85,27 +90,23 @@ impl RainKnob {
             Self::SkyBrightness => "Open-sky brightness (%)",
             Self::MascotBrightness => "COOTJE between drops (%)",
             Self::Size => "COOTJE size (%)",
-            Self::Opacity => "COOTJE and rain opacity (%)",
+            Self::Opacity => "Full-size COOTJE opacity (%)",
+            Self::CornerOpacity => "Corner COOTJE opacity (%)",
         }
     }
 
     pub(in crate::ui) fn description(self) -> &'static str {
         match self {
-            Self::TracerChance => {
-                "Chance that a new drop will follow COOTJE's outline when it reaches it. 0 turns tracing off."
-            }
-            Self::TracerTrail => "How many cells the glowing trail behind a tracing drop covers.",
-            Self::Speed => "How fast drops fall, relative to the default.",
-            Self::DropLength => "How long each falling drop is, relative to the default.",
-            Self::Linger => "How long code stays lit on COOTJE after a drop has passed.",
-            Self::SkyBrightness => "How bright rain shows away from COOTJE.",
-            Self::MascotBrightness => "How bright COOTJE stays where no code lingers.",
-            Self::Size => {
-                "Scales COOTJE on the welcome screen and in Conversations, including the corner portrait."
-            }
-            Self::Opacity => {
-                "Lower values soften the palette against the background. 0 hides COOTJE and the rain."
-            }
+            Self::TracerChance => "Drops that follow the outline.",
+            Self::TracerTrail => "Glowing cells behind a tracer.",
+            Self::Speed => "Drop speed relative to normal.",
+            Self::DropLength => "Drop length relative to normal.",
+            Self::Linger => "How long code stays lit.",
+            Self::SkyBrightness => "Rain away from COOTJE.",
+            Self::MascotBrightness => "Brightness without rain.",
+            Self::Size => "Scales both portraits.",
+            Self::Opacity => "Welcome and empty threads.",
+            Self::CornerOpacity => "Portrait and rain after the first message.",
         }
     }
 
@@ -116,7 +117,9 @@ impl RainKnob {
             Self::Speed => 10. ..=400.,
             Self::DropLength => 25. ..=400.,
             Self::Linger => 1. ..=10.,
-            Self::SkyBrightness | Self::MascotBrightness | Self::Opacity => 0. ..=100.,
+            Self::SkyBrightness | Self::MascotBrightness | Self::Opacity | Self::CornerOpacity => {
+                0. ..=100.
+            }
             Self::Size => 60. ..=150.,
         }
     }
@@ -130,7 +133,8 @@ impl RainKnob {
             | Self::SkyBrightness
             | Self::MascotBrightness
             | Self::Size
-            | Self::Opacity => 5.,
+            | Self::Opacity
+            | Self::CornerOpacity => 5.,
         }
     }
 
@@ -144,7 +148,8 @@ impl RainKnob {
             | Self::SkyBrightness
             | Self::MascotBrightness
             | Self::Size
-            | Self::Opacity => true,
+            | Self::Opacity
+            | Self::CornerOpacity => true,
         }
     }
 
@@ -152,7 +157,9 @@ impl RainKnob {
         match self {
             Self::TracerChance => 2.8,
             Self::TracerTrail => 12.,
-            Self::Speed | Self::DropLength | Self::Size | Self::Opacity => 100.,
+            Self::Speed | Self::DropLength | Self::Size | Self::Opacity | Self::CornerOpacity => {
+                100.
+            }
             Self::Linger => 4.,
             Self::SkyBrightness => 39.,
             Self::MascotBrightness => 63.,
@@ -217,6 +224,9 @@ impl Rain {
                 let value = value.clamp(*range.start(), *range.end());
                 rain.values[knob.ix()] = if knob.whole() { value.round() } else { value };
             }
+        }
+        if value.and_then(|v| v.get("corner_opacity")).is_none() {
+            rain = rain.with(RainKnob::CornerOpacity, rain.get(RainKnob::Opacity));
         }
         rain
     }
@@ -303,6 +313,11 @@ mod tests {
             .with(RainKnob::Speed, 250.);
         assert_eq!(Rain::from_setting(Some(&tuned.to_setting())), tuned);
         assert_eq!(Rain::from_setting(None), Rain::default());
+
+        let legacy = Rain::from_setting(Some(&json!({"opacity": 42})));
+        assert_eq!(legacy.get(RainKnob::CornerOpacity), 42.);
+        let split = legacy.with(RainKnob::CornerOpacity, 0.);
+        assert_eq!(Rain::from_setting(Some(&split.to_setting())), split);
 
         let odd = Rain::from_setting(Some(&json!({
             "tracer_chance": 900,

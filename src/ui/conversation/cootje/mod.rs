@@ -298,7 +298,9 @@ fn paint(
         let mut put = |column: usize, row: usize, ink: Ink| {
             let mark = match look.placement {
                 Placement::Welcome => ink.glyph,
-                Placement::Center | Placement::Corner | Placement::Drizzle(_) => ink.stipple(),
+                Placement::Center { .. } | Placement::Corner | Placement::Drizzle(_) => {
+                    ink.stipple()
+                }
             };
             let Some(Some((face, glyph))) = metrics.glyphs.get(usize::from(mark - b' ')) else {
                 return;
@@ -406,7 +408,7 @@ fn perch(
 #[derive(Clone, Copy, PartialEq)]
 enum Placement {
     Welcome,
-    Center,
+    Center { focused: bool },
     Corner,
     Drizzle(u64),
 }
@@ -415,7 +417,8 @@ impl Placement {
     fn opacity(self) -> f32 {
         match self {
             Self::Welcome => 1.,
-            Self::Center => 0.18,
+            Self::Center { focused: true } => 0.18,
+            Self::Center { focused: false } => 0.135,
             Self::Corner => 0.16,
             Self::Drizzle(_) => 0.115,
         }
@@ -445,18 +448,24 @@ impl Cootje {
             entrance: if started { Pose::Wave } else { Pose::Scribe },
             upper_share: None,
             tuning,
-            placement: if !focused {
-                Placement::Drizzle(id.as_u64_pair().0)
-            } else if started {
-                Placement::Corner
-            } else {
-                Placement::Center
+            placement: match (started, focused) {
+                (false, _) => Placement::Center { focused },
+                (true, true) => Placement::Corner,
+                (true, false) => Placement::Drizzle(id.as_u64_pair().0),
             },
         }
     }
 
+    fn opacity(&self) -> f32 {
+        let knob = match self.placement {
+            Placement::Welcome | Placement::Center { .. } => RainKnob::Opacity,
+            Placement::Corner | Placement::Drizzle(_) => RainKnob::CornerOpacity,
+        };
+        self.placement.opacity() * self.tuning.get(knob) as f32 / 100.
+    }
+
     pub(super) fn text_background(&self, cx: &App) -> Option<Hsla> {
-        (self.tuning.get(RainKnob::Opacity) > 0.).then(|| cx.theme().background.opacity(0.92))
+        (self.opacity() > 0.).then(|| cx.theme().background.opacity(0.92))
     }
 
     pub(in crate::ui) fn in_upper(mut self, share: f32) -> Self {
@@ -467,7 +476,7 @@ impl Cootje {
 
 impl RenderOnce for Cootje {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let opacity = self.placement.opacity() * self.tuning.get(RainKnob::Opacity) as f32 / 100.;
+        let opacity = self.opacity();
         if opacity == 0. {
             return div().size_full().into_any_element();
         }
@@ -584,18 +593,29 @@ mod tests {
     use super::{CYCLE_TICKS, Cootje, PRINTABLE, Placement, Rain, ThreadId, tick_at};
 
     #[test]
-    fn only_a_focused_conversation_has_a_figure_and_all_conversations_are_muted() {
+    fn changing_focus_dims_the_center_and_replaces_only_the_corner_with_rain() {
         let id = ThreadId::new_v4();
         let placement =
             |started, focused| Cootje::thread(Rain::default(), started, focused, id).placement;
-        assert!(matches!(placement(false, true), Placement::Center));
+        let center = placement(false, true);
+        let dim = placement(false, false);
+        assert!(matches!(center, Placement::Center { focused: true }));
+        assert!(matches!(dim, Placement::Center { focused: false }));
+        assert!(dim.opacity() > center.opacity() * 0.5 && dim.opacity() < center.opacity());
         assert!(matches!(placement(true, true), Placement::Corner));
-        for started in [false, true] {
-            let rain = placement(started, false);
-            assert!(matches!(rain, Placement::Drizzle(_)));
-            let figure = placement(started, true).opacity();
-            assert!(rain.opacity() > 0. && rain.opacity() < figure);
-            assert!(figure <= 0.2 * Placement::Welcome.opacity());
+        assert!(matches!(placement(true, false), Placement::Drizzle(_)));
+    }
+
+    #[test]
+    fn hiding_one_mascot_leaves_the_other_visible() {
+        use super::RainKnob;
+        let id = ThreadId::new_v4();
+        for (knob, started) in [(RainKnob::Opacity, false), (RainKnob::CornerOpacity, true)] {
+            let rain = Rain::default().with(knob, 0.);
+            for focused in [false, true] {
+                assert_eq!(Cootje::thread(rain, started, focused, id).opacity(), 0.);
+                assert!(Cootje::thread(rain, !started, focused, id).opacity() > 0.);
+            }
         }
     }
 

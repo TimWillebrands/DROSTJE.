@@ -610,7 +610,7 @@ impl SurfaceContent {
                 }
             }
             CORNER_COOTJE_SETTING => {
-                Some("After the first message, show COOTJE in the corner when focused and faint rain otherwise.".into())
+                Some("After the first message, show COOTJE only in the focused Conversation and faint rain in the others.".into())
             }
             key => RainKnob::of_field(key).map(rain_field_description),
         }

@@ -234,13 +234,47 @@ fn rain_settings_are_typed_checked_and_saved_from_the_keyboard(cx: &mut TestAppC
     );
     assert_eq!(saved(cx, &state), Rain::default(), "nothing is saved");
 
-    type_into(cx, window, &workspace, RainKnob::TracerChance, "12.5");
+    type_into(cx, window, &workspace, RainKnob::TracerChance, "6.5");
     render(cx, window);
     assert_eq!(
         dialog_error(cx, &workspace),
         None,
         "typing clears the field's error"
     );
+    cx.update_window(window, |_, window, cx| {
+        let slider = workspace
+            .read(cx)
+            .dialog
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .fields
+            .iter()
+            .find(|field| field.key == "rain_tracer_chance")
+            .unwrap()
+            .slider
+            .clone()
+            .unwrap();
+        assert_eq!(slider.read(cx).value().start(), 6.5);
+        let id = ("slider", slider.entity_id());
+        for _ in 0..32 {
+            window.render_frame(cx);
+            if window.find(id).visible() {
+                break;
+            }
+            window.scroll(
+                "dialog-body",
+                ScrollDelta::Pixels(point(px(0.), px(-160.))),
+                cx,
+            );
+        }
+        window.click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(typed(cx, &workspace, RainKnob::TracerChance), "12.5");
+    type_into(cx, window, &workspace, RainKnob::Opacity, "72");
+    type_into(cx, window, &workspace, RainKnob::CornerOpacity, "18");
     type_into(cx, window, &workspace, RainKnob::Speed, "200");
     cx.simulate_keystrokes(window, "up");
     cx.run_until_parked();
@@ -259,6 +293,8 @@ fn rain_settings_are_typed_checked_and_saved_from_the_keyboard(cx: &mut TestAppC
     let rain = saved(cx, &state);
     assert_eq!(rain.get(RainKnob::TracerChance), 12.5);
     assert_eq!(rain.get(RainKnob::Speed), 205.);
+    assert_eq!(rain.get(RainKnob::Opacity), 72.);
+    assert_eq!(rain.get(RainKnob::CornerOpacity), 18.);
     assert_eq!(rain.get(RainKnob::Linger), RainKnob::Linger.default_value());
 
     open_settings(cx, window, &workspace);

@@ -129,8 +129,14 @@ pub(in crate::ui) fn render(
                     .any(|message| matches!(message.role.as_str(), "user" | "assistant"))
             });
         let rain = Rain::from_setting(state.snapshot.settings.get(RAIN_SETTING));
-        let backdrop = (!started || super::corner_cootje_enabled(state))
-            .then(|| Cootje::thread(rain, started, focused, id));
+        let backdrop = (!started || super::corner_cootje_enabled(state)).then(|| {
+            Cootje::thread(
+                rain,
+                started,
+                focused && state.selected_thread == Some(id),
+                id,
+            )
+        });
         text_background = backdrop
             .as_ref()
             .and_then(|backdrop| backdrop.text_background(cx));
