@@ -1,4 +1,4 @@
-use super::{SurfaceContent, fields::field_error};
+use super::{Field, SurfaceContent, fields::field_error};
 use crate::app::AppState;
 use crate::ui::conversation::{CORNER_COOTJE_SETTING, RAIN_SETTING, Rain, RainKnob};
 use gpui_kit::{
@@ -6,6 +6,7 @@ use gpui_kit::{
         Disableable, Sizable,
         button::Button,
         setting::{SettingField, SettingGroup, SettingItem},
+        slider::{SliderEvent, SliderState},
     },
     *,
 };
@@ -33,6 +34,37 @@ pub(super) fn typed_rain(mut typed: impl FnMut(RainKnob) -> String) -> anyhow::R
 }
 
 impl SurfaceContent {
+    pub(super) fn bind_rain_slider(
+        field: &Field,
+        slider: &Entity<SliderState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 2] {
+        let knob = RainKnob::of_field(field.key).expect("Only rain fields use sliders");
+        let input = field.input.clone();
+        let from_slider = cx.subscribe_in(
+            slider,
+            window,
+            move |surface, _, event: &SliderEvent, window, cx| {
+                if let SliderEvent::Change(value) = event {
+                    input.update(cx, |input, cx| {
+                        input.set_value(knob.shown(value.start() as f64), window, cx)
+                    });
+                    surface.clear_field_error(knob.field(), cx);
+                }
+            },
+        );
+        let slider = slider.clone();
+        let from_input = cx.observe_in(&field.input, window, move |_, input, window, cx| {
+            if let Ok(value) = knob.parse(&input.read(cx).value())
+                && slider.read(cx).value().start() != value as f32
+            {
+                slider.update(cx, |slider, cx| slider.set_value(value as f32, window, cx));
+            }
+        });
+        [from_slider, from_input]
+    }
+
     pub(super) fn rain_group(
         &self,
         state: &AppState,
@@ -44,7 +76,7 @@ impl SurfaceContent {
             .collect();
         let restore = owner.clone();
         self.group("Rain", &fields, readonly, state, owner)
-            .description("COOTJE on the welcome screen and in Conversations. Code rain appears before the first message; reduced motion holds COOTJE still without rain.")
+            .description("Full-size COOTJE dims in inactive Conversations. Reduced motion keeps COOTJE still and stops the rain.")
             .item(
                 SettingItem::new(
                     "Defaults",
@@ -79,6 +111,9 @@ impl SurfaceContent {
                     input.set_value(knob.shown(knob.default_value()), window, cx)
                 });
             }
+        }
+        if self.error_field.and_then(RainKnob::of_field).is_some() {
+            self.clear_error(cx);
         }
         cx.notify();
     }

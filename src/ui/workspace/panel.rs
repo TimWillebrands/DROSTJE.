@@ -825,7 +825,7 @@ impl Render for WorkspacePanel {
                             if let Some(transcript) = &self.transcript {
                                 conversation::render(
                                     state,
-                                    id,
+                                    pane_focused,
                                     &self.workspace,
                                     &self.output_scroll,
                                     transcript,

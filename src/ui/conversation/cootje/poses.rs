@@ -3,7 +3,8 @@ use image::ImageError;
 
 pub(super) const STEPS: usize = 18;
 pub(super) const HOLD_TICKS: u64 = 240;
-pub(super) const CYCLE_TICKS: u64 = Pose::ALL.len() as u64 * (HOLD_TICKS + STEPS as u64);
+const SCENE_TICKS: u64 = HOLD_TICKS + STEPS as u64;
+pub(super) const CYCLE_TICKS: u64 = Pose::ALL.len() as u64 * SCENE_TICKS;
 const BANDS: u32 = 24;
 const SWEEP: u32 = FULL / 2;
 
@@ -38,51 +39,6 @@ pub(super) struct Poses {
 impl Pose {
     pub(super) const ALL: [Self; 4] = [Self::Wave, Self::Scribe, Self::Cheer, Self::Hacker];
 
-    pub(super) fn portrait(self) -> &'static [&'static [u8; 15]; 8] {
-        match self {
-            Self::Wave => &[
-                b" ###++  ...    ",
-                b"##  +......... ",
-                b"   ..++++++..  ",
-                b"++ +### ###++  ",
-                b"++ +#   # #++  ",
-                b" ++ ### ###++  ",
-                b"  ++  +++  +++ ",
-                b"    ###+###  ++",
-            ],
-            Self::Scribe => &[
-                b" ###++  ...    ",
-                b"##  +......... ",
-                b"#  ..++++++..  ",
-                b"## +### ###+   ",
-                b" # +#   # #+   ",
-                b"  # ### ### ###",
-                b" ++   +++  ##++",
-                b"    ###+## ### ",
-            ],
-            Self::Cheer => &[
-                b" ###++  ...    ",
-                b"##  +......... ",
-                b"   ..++++++..  ",
-                b"++ +### ###+ ++",
-                b"++ +#   # #+ ++",
-                b" ++ ### ### ++ ",
-                b"  ++  +++  ++  ",
-                b"    ###+###    ",
-            ],
-            Self::Hacker => &[
-                b" ###++  ...    ",
-                b"##  +......... ",
-                b"   ..++++++..  ",
-                b"   +### ###+   ",
-                b"   +#   # #+   ",
-                b"   +### ###+   ",
-                b"  ++  +++  ####",
-                b" ##++###++##++#",
-            ],
-        }
-    }
-
     fn bundled(self) -> &'static [u8] {
         match self {
             Self::Wave => include_bytes!(concat!(
@@ -116,10 +72,13 @@ pub(super) fn appearing(pose: Pose, progress: f32) -> Shot {
     }
 }
 
+pub(super) fn ticks_until_change(tick: u64) -> u64 {
+    HOLD_TICKS.saturating_sub(tick % SCENE_TICKS).max(1)
+}
+
 pub(super) fn cycling(start: Pose, tick: u64) -> Shot {
-    let scene = HOLD_TICKS + STEPS as u64;
-    let pose = start.after(tick / scene);
-    match (tick % scene).checked_sub(HOLD_TICKS) {
+    let pose = start.after(tick / SCENE_TICKS);
+    match (tick % SCENE_TICKS).checked_sub(HOLD_TICKS) {
         None => Shot::Hold(pose),
         Some(step) => Shot::Morph {
             from: pose,
@@ -286,6 +245,16 @@ mod tests {
                 step: STEPS - 1
             }
         );
+    }
+
+    #[test]
+    fn the_corner_can_sleep_for_the_entire_hold_between_gestures() {
+        for tick in 0..CYCLE_TICKS {
+            let frame = cycling(Pose::Wave, tick);
+            let delay = super::ticks_until_change(tick);
+            assert_eq!(frame, cycling(Pose::Wave, tick + delay - 1));
+            assert_ne!(frame, cycling(Pose::Wave, tick + delay));
+        }
     }
 
     #[test]
