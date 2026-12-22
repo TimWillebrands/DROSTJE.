@@ -7,10 +7,12 @@ use gpui_kit::{
         Disableable, Sizable, ThemeMode,
         alert::Alert,
         form::Field as FormField,
+        h_flex,
         input::{Input, InputState, NumberInput},
         searchable_list::SearchableListItem,
         select::{Select, SelectState},
         setting::{SettingField, SettingItem},
+        slider::{Slider, SliderState},
         v_flex,
     },
     prelude::FluentBuilder,
@@ -104,6 +106,7 @@ impl Controls {
             key,
             label,
             input,
+            slider: None,
             initial,
         });
     }
@@ -123,6 +126,13 @@ impl Controls {
             key: knob.field(),
             label: knob.label(),
             input,
+            slider: Some(cx.new(|_| {
+                SliderState::new()
+                    .min(*range.start() as f32)
+                    .max(*range.end() as f32)
+                    .step(if knob.whole() { 1. } else { 0.1 })
+                    .default_value(value as f32)
+            })),
             initial,
         });
     }
@@ -242,10 +252,25 @@ impl SurfaceContent {
                     .iter()
                     .find(|field| field.key == key)
                     .expect("Settings field");
-                let control = if let Some(knob) = RainKnob::of_field(key) {
-                    NumberInput::new(&field.input)
-                        .accessibility_label(knob.label())
-                        .disabled(readonly)
+                let control = if let Some(slider) = &field.slider {
+                    h_flex()
+                        .w(rems(16.))
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Slider::new(slider)
+                                    .accessibility_label(field.label)
+                                    .disabled(readonly),
+                            ),
+                        )
+                        .child(
+                            NumberInput::new(&field.input)
+                                .small()
+                                .w(rems(6.5))
+                                .accessibility_label(field.label)
+                                .disabled(readonly),
+                        )
                         .into_any_element()
                 } else {
                     Input::new(&field.input)
@@ -380,7 +405,11 @@ impl SurfaceContent {
                 }),
             )
             .keywords([key, group])
-            .layout(Axis::Vertical)
+            .layout(if RainKnob::of_field(key).is_some() {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            })
             .disabled(readonly),
         )
     }

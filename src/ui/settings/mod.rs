@@ -28,6 +28,7 @@ use gpui_kit::{
         form::Form,
         input::{InputEvent, InputState, TextareaState},
         select::SelectEvent,
+        slider::SliderState,
         v_flex,
     },
     prelude::FluentBuilder,
@@ -63,6 +64,7 @@ pub struct Field {
     pub key: &'static str,
     pub label: &'static str,
     pub input: Entity<InputState>,
+    pub(crate) slider: Option<Entity<SliderState>>,
     pub(crate) initial: String,
 }
 
@@ -151,6 +153,9 @@ impl SurfaceContent {
         ];
         for field in &fields {
             let key = field.key;
+            if let Some(slider) = &field.slider {
+                subscriptions.extend(Self::bind_rain_slider(field, slider, window, cx));
+            }
             subscriptions.push(cx.subscribe(
                 &field.input,
                 move |surface, _, event: &InputEvent, cx| {

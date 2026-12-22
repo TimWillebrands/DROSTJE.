@@ -136,6 +136,7 @@ impl FactoryThreadForm {
                 key,
                 label,
                 input,
+                slider: None,
                 initial: value.clone(),
             });
         }

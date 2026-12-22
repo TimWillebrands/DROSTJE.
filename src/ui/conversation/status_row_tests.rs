@@ -299,6 +299,9 @@ fn the_corner_portrait_scales_inside_history_and_leaves_the_keyboard_free(cx: &m
     use serde_json::json;
 
     let f = open(cx);
+    cx.update_window(f.window, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.simulate_keystrokes(f.window, "secondary-2");
     cx.update(|cx| cx.set_reduce_motion(true));
     let portrait = |cx: &mut TestAppContext| {
         frames(cx, &f);
@@ -368,6 +371,21 @@ fn the_corner_portrait_scales_inside_history_and_leaves_the_keyboard_free(cx: &m
         .unwrap();
     }
     let before = portrait(cx).unwrap();
+    cx.simulate_keystrokes(f.window, "secondary-1");
+    assert!(
+        portrait(cx).is_none(),
+        "Projects has focus, even though the Conversation is still selected"
+    );
+    cx.update(|cx| cx.set_reduce_motion(false));
+    frames(cx, &f);
+    let mut visual = VisualTestContext::from_window(f.window, cx);
+    assert!(visual.debug_bounds("cootje").is_none());
+    assert_eq!(
+        visual.debug_bounds("conversation-drizzle").unwrap(),
+        visual.debug_bounds("conversation-history").unwrap()
+    );
+    cx.simulate_keystrokes(f.window, "secondary-2");
+    assert_eq!(portrait(cx).unwrap(), before);
     let width = VisualTestContext::from_window(f.window, cx)
         .debug_bounds("conversation-history")
         .unwrap()
@@ -380,6 +398,8 @@ fn the_corner_portrait_scales_inside_history_and_leaves_the_keyboard_free(cx: &m
         .debug_bounds("conversation-history")
         .unwrap();
     assert_ne!(width, history.size.width, "the keyboard toggled Projects");
+    cx.simulate_window_resize(f.window, size(px(760.), px(480.)));
+    portrait(cx).expect("the largest portrait fits a short history pane");
     f.state.update(cx, |state, cx| {
         state.set_setting(super::RAIN_SETTING, json!({"opacity": 0}));
         cx.notify();

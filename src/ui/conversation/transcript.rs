@@ -33,7 +33,7 @@ pub(in crate::ui) struct TranscriptDisclosure {
 impl EventEmitter<TranscriptDisclosure> for Workspace {}
 
 pub(in crate::ui) struct TranscriptView {
-    id: ThreadId,
+    pub(super) id: ThreadId,
     state: Entity<AppState>,
     owner: WeakEntity<Workspace>,
     list: ListState,
