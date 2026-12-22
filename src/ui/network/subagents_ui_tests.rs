@@ -386,6 +386,55 @@ fn subagents_render_every_state_and_enter_opens_the_selected_child(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn opening_a_failed_review_shows_the_turn_reason_and_keeps_recovery_available(
+    cx: &mut TestAppContext,
+) {
+    let f = open(cx);
+    let child = spawn(
+        cx,
+        &f,
+        "Review inference",
+        Child::Settled(SubagentOutcome::Failed),
+    );
+    f.state.update(cx, |state, cx| {
+        let mut thread = state
+            .snapshot
+            .threads
+            .iter()
+            .find(|thread| thread.id == child)
+            .unwrap()
+            .clone();
+        thread.harness = "codex".into();
+        thread.submission = Some(serde_json::json!({
+            "text":"Review inference", "state":"failed", "accepted":true,
+            "error":"This content was flagged for possible cybersecurity risk."
+        }));
+        state.save_thread(thread);
+        state.attach_test_runtime(child);
+        cx.notify();
+    });
+    show_subagents(cx, &f);
+    keys(cx, &f, "g g enter");
+    assert_eq!(cx.read(|cx| f.state.read(cx).selected_thread), Some(child));
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        cx.update_window(f.window, |_, window, cx| {
+            Theme::change(mode, Some(window), cx);
+            window.render_frame(cx);
+            let recovery = window.find("submission-recovery");
+            assert!(recovery.visible());
+            let text = recovery.label().unwrap();
+            assert!(
+                text.contains("Turn failed.") && text.contains("possible cybersecurity risk."),
+                "{text}"
+            );
+            assert!(window.find("restore-submitted").visible());
+            assert!(window.find("dismiss-submitted").visible());
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn a_subagent_shows_only_its_private_exchange_and_can_open_the_parent(cx: &mut TestAppContext) {
     let f = open(cx);
     let child = spawn(cx, &f, "Inspect notes", Child::Running);

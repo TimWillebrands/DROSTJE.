@@ -802,11 +802,11 @@ impl Actor {
             }) else {
                 continue;
             };
-            if batch
-                .messages
-                .first()
-                .is_some_and(|first| first.group != message.group)
-            {
+            if batch.messages.first().is_some_and(|first| {
+                first.group != message.group
+                    || (peer.harness == "claude-code"
+                        && first.report.is_some() != message.report.is_some())
+            }) {
                 break;
             }
             let mut message = recipient_message(message, delivery);

@@ -1234,31 +1234,132 @@ fn live_inbox_is_probed_rarely_and_only_writes_in_flight_keep_the_loop_ticking()
     Ok(())
 }
 
-#[test]
-fn a_subagent_report_reaches_claude_inside_the_peer_envelope() -> Result<()> {
-    let fixture = SocketFixture::new()?;
-    let mut inbox = fixture.inbox();
-    let attempt = Uuid::new_v4();
-    let (_cancel, mut delivery) = make_delivery(attempt);
-    let report = crate::SubagentReport {
+fn reports(attempt: Uuid) -> (async_channel::Sender<()>, PeerDelivery) {
+    let (cancel, mut delivery) = make_delivery(attempt);
+    delivery.messages[0].report = Some(crate::SubagentReport {
         turn: Uuid::new_v4(),
-        outcome: crate::SubagentReportOutcome::Unknown {
-            reason: "Runtime stopped before the turn reported an end".into(),
+        outcome: crate::SubagentReportOutcome::Completed,
+        truncated: false,
+    });
+    let mut second = make_delivery(attempt).1.messages.remove(0);
+    second.report = Some(crate::SubagentReport {
+        turn: Uuid::new_v4(),
+        outcome: crate::SubagentReportOutcome::Failed {
+            reason: "untrusted reason".into(),
         },
         truncated: true,
-    };
-    delivery.messages[0].report = Some(report.clone());
-    let sender = delivery.messages[0].sender;
-    inbox.send(delivery)?;
-    let frame = fixture.transmit(&mut inbox, attempt)?;
-    let body = frame["message"]["content"].as_str().unwrap();
-    assert!(body.contains("DROSTJE's observation"));
-    assert!(body.contains(&format!(
-        "reports Subagent {sender} turn {}: unknown, reason \"Runtime stopped before the turn reported an end\". DROSTJE truncated the body",
-        report.turn
-    )));
-    assert_eq!(body.matches("</cross-session-message>").count(), 1);
-    let (_, messages) = inbox.observe(&echo(attempt));
-    assert_eq!(messages[0].1[0].report, Some(report));
+    });
+    delivery.messages.push(second);
+    (cancel, delivery)
+}
+
+#[test]
+fn completed_subagents_wake_an_idle_parent_once_without_forwarding_child_text_as_user_input()
+-> Result<()> {
+    let fixture = SocketFixture::new()?;
+    let mut host = actor(&fixture)?;
+    for _ in 0..2 {
+        let attempt = Uuid::new_v4();
+        let (_cancel, delivery) = reports(attempt);
+        let ids = [delivery.messages[0].id, delivery.messages[1].id];
+        host.command(ConversationCommand::DeliverPeer(delivery))?;
+        host.flush()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let wake: Value = loop {
+            match host.lines.next(&mut host.child.stdout)? {
+                Line::Frame(bytes) => {
+                    let frame: Value = serde_json::from_slice(bytes)?;
+                    if frame["type"] == "user" {
+                        break frame;
+                    }
+                }
+                Line::Pending if Instant::now() < deadline => std::thread::yield_now(),
+                _ => bail!("Claude did not receive an idle report notification"),
+            }
+        };
+        assert_eq!(wake["uuid"], json!(attempt));
+        let text = wake["message"]["content"][0]["text"].as_str().unwrap();
+        assert!(ids.iter().all(|id| text.contains(&id.to_string())));
+        assert!(text.contains("history") && text.contains("completed") && text.contains("failed"));
+        assert!(
+            !text.contains("forged")
+                && !text.contains("untrusted reason")
+                && !text.contains("A \"peer\"")
+        );
+        host.frame(json!({"type":"user","uuid":Uuid::new_v4(),"message":{"role":"user","content":"unrelated replay"}}))?;
+        assert!(
+            !host
+                .events
+                .iter()
+                .any(|event| matches!(event, ConversationEvent::PeerDelivery { .. }))
+        );
+        host.frame(wake.clone())?;
+        host.frame(wake)?;
+        host.frame(json!({"type":"result","subtype":"success","user_message_uuid":attempt}))?;
+        let events: Vec<_> = host.events.drain(..).filter_map(|event| match event {
+            ConversationEvent::PeerTurnStarted { request_id } if request_id == attempt => Some("started"),
+            ConversationEvent::PeerDelivery { attempt: id, outcome: PeerDeliveryOutcome::Accepted } if id == attempt => Some("accepted"),
+            ConversationEvent::MessageUpdated(message) if message.role == "peer" => {
+                assert!(matches!(&message.content[..], [ContentBlock::PeerMessage(a), ContentBlock::PeerMessage(b)] if [a.id, b.id] == ids));
+                Some("shown")
+            }
+            ConversationEvent::TurnSettled { request_id, outcome: TurnOutcome::Completed } if request_id == attempt => Some("settled"),
+            ConversationEvent::SubmissionAccepted { .. } => panic!("a report is not a Draft"),
+            _ => None,
+        }).collect();
+        assert_eq!(events, ["started", "accepted", "shown", "settled"]);
+        assert_eq!(host.state, ConversationState::Ready);
+    }
+    Ok(())
+}
+
+#[test]
+fn stopping_a_report_notification_before_and_after_write_never_claims_acceptance() -> Result<()> {
+    for written in [false, true] {
+        let fixture = SocketFixture::new()?;
+        let mut host = actor(&fixture)?;
+        let attempt = Uuid::new_v4();
+        let (_cancel, delivery) = reports(attempt);
+        host.command(ConversationCommand::DeliverPeer(delivery))?;
+        if written {
+            host.flush()?;
+        }
+        host.command(ConversationCommand::Interrupt)?;
+        host.flush()?;
+        let receipts: Vec<_> = host
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                ConversationEvent::PeerDelivery {
+                    attempt: id,
+                    outcome,
+                } if *id == attempt => Some(outcome),
+                _ => None,
+            })
+            .collect();
+        assert!(matches!(
+            (written, receipts.as_slice()),
+            (true, [PeerDeliveryOutcome::Unknown(_)]) | (false, [PeerDeliveryOutcome::Rejected(_)])
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn revoked_report_wake_never_reaches_claude() -> Result<()> {
+    let fixture = SocketFixture::new()?;
+    let mut host = actor(&fixture)?;
+    let attempt = Uuid::new_v4();
+    let (cancel, delivery) = reports(attempt);
+    host.command(ConversationCommand::DeliverPeer(delivery))?;
+    drop(cancel);
+    host.flush()?;
+    assert!(host.peer_turn.is_none());
+    assert!(host.events.iter().any(|event| matches!(event,
+        ConversationEvent::PeerDelivery { attempt: id, outcome: PeerDeliveryOutcome::Rejected(_) } if *id == attempt)));
+    assert!(matches!(
+        host.lines.next(&mut host.child.stdout)?,
+        Line::Pending
+    ));
     Ok(())
 }

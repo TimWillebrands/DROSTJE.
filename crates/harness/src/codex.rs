@@ -1191,24 +1191,28 @@ impl Actor {
             }
             "turn/completed" => {
                 let native = params["turn"]["id"].as_str();
-                if self
-                    .turn
-                    .as_ref()
-                    .is_some_and(|turn| turn.native.as_deref() == native && native.is_some())
+                if let Some(turn) = self.turn.as_ref()
+                    && native.is_some()
+                    && turn.native.as_deref() == native
                 {
+                    let request_id = turn.origin.id();
                     let outcome = match params["turn"]["status"].as_str() {
                         Some("completed") => TurnOutcome::Completed,
                         Some("interrupted") => TurnOutcome::Interrupted,
                         Some("failed") => TurnOutcome::Failed,
                         _ => TurnOutcome::Unknown,
                     };
+                    self.flush_dirty();
                     if outcome == TurnOutcome::Failed {
                         let message = params["turn"]["error"]["message"]
                             .as_str()
+                            .filter(|text| !text.trim().is_empty())
                             .unwrap_or("Codex turn failed");
-                        self.notice("error", message);
+                        self.emit(ConversationEvent::Failed {
+                            request_id: Some(request_id),
+                            message: message.into(),
+                        });
                     }
-                    self.flush_dirty();
                     self.settle(outcome);
                 } else {
                     self.emit(ConversationEvent::Diagnostic {
@@ -2660,6 +2664,9 @@ while IFS= read -r line; do
       printf '{"id":%s,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":23,"windowDurationMins":300,"resetsAt":null},"secondary":null}}}\n' "$id" ;;
     *'"method":"model/list"'*)
       printf '{"id":%s,"result":{"data":[{"id":"gpt-a","model":"gpt-a","displayName":"GPT A","hidden":false,"inputModalities":["text","image"],"supportedReasoningEfforts":[{"reasoningEffort":"low","description":""},{"reasoningEffort":"high","description":""}]},{"id":"gpt-b","model":"gpt-b","displayName":"GPT B","hidden":false,"inputModalities":["text"],"supportedReasoningEfforts":[]}],"nextCursor":null}}\n' "$id" ;;
+    *'"method":"turn/start"'*'review inference'*)
+      printf '{"id":%s,"result":{"turn":{"id":"review","status":"inProgress","items":[]}}}\n' "$id"
+      printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"review","status":"failed","error":{"message":"This content was flagged for possible cybersecurity risk.","codexErrorInfo":"cyberPolicy"},"items":[]}}}' ;;
     *'"method":"turn/start"'*'peer_messages'*)
       printf '{"id":%s,"result":{"turn":{"id":"turn-p","status":"inProgress","items":[]}}}\n' "$id"
       printf '%s\n' '{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-p","status":"inProgress","items":[]}}}'
@@ -2763,6 +2770,47 @@ done
             self.handle.commands.send_blocking(command)?;
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_failed_review_preserves_the_provider_reason_for_the_accepted_request() -> Result<()> {
+        let fake = Fake::open(None, None)?;
+        fake.until(|event| matches!(event, ConversationEvent::Ready { .. }))?;
+        let request_id = Uuid::new_v4();
+        fake.send(ConversationCommand::Submit {
+            request_id,
+            text: "review inference".into(),
+            images: Vec::new(),
+        })?;
+        let events = fake.until(|event| matches!(event, ConversationEvent::TurnSettled { .. }))?;
+        let lifecycle: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                ConversationEvent::SubmissionAccepted { request_id: id } if *id == request_id => {
+                    Some("accepted")
+                }
+                ConversationEvent::Failed {
+                    request_id: Some(id),
+                    message,
+                } if *id == request_id => Some(message.as_str()),
+                ConversationEvent::TurnSettled {
+                    request_id: id,
+                    outcome: TurnOutcome::Failed,
+                } if *id == request_id => Some("failed"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            lifecycle,
+            [
+                "accepted",
+                "This content was flagged for possible cybersecurity risk.",
+                "failed"
+            ]
+        );
+        fake.send(ConversationCommand::Close)?;
+        fs::remove_dir_all(fake.root)?;
+        Ok(())
     }
 
     #[test]

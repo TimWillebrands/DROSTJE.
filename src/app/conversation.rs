@@ -1403,7 +1403,6 @@ impl AppState {
                 request_id,
                 message,
             } => {
-                session.error = Some(message.clone());
                 pause_network = true;
                 session.preparing = false;
                 session.auto_dispatch = false;
@@ -1419,6 +1418,7 @@ impl AppState {
                         },
                     ));
                 }
+                let mut accepted = false;
                 if let Some(mut thread) = thread.take() {
                     let mut changed = false;
                     if let Some(submission) = &mut thread.submission
@@ -1429,6 +1429,10 @@ impl AppState {
                                 .is_some_and(|value| value == id.to_string())
                         })
                     {
+                        accepted = submission["state"] == "accepted";
+                        if accepted {
+                            submission["accepted"] = json!(true);
+                        }
                         submission["state"] = json!("failed");
                         submission["error"] = json!(message);
                         changed = true;
@@ -1443,6 +1447,9 @@ impl AppState {
                     if changed {
                         save = Some(thread);
                     }
+                }
+                if !accepted {
+                    session.error = Some(message);
                 }
             }
         }

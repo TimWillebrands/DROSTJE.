@@ -825,6 +825,54 @@ fn the_first_prompt_dispatches_after_the_runtime_is_saved_and_its_end_is_reporte
 }
 
 #[gpui_kit::test]
+fn an_accepted_review_failure_reaches_recovery_and_the_parent_once(cx: &mut TestAppContext) {
+    let f = open(cx);
+    let parent = parent(&f, cx, "claude-code", None);
+    let child = spawned(
+        &f,
+        cx,
+        &parent,
+        json!({
+            "prompt":"Check inference", "request_id":"review", "harness":"codex"
+        }),
+    );
+    let request_id = start_turn(&f, cx, &child);
+    let reason = "This content was flagged for possible cybersecurity risk.";
+    f.state.update(cx, |state, cx| {
+        state.receive_conversation(
+            child.id,
+            ConversationEvent::SubmissionAccepted { request_id },
+            cx,
+        );
+        state.receive_conversation(
+            child.id,
+            ConversationEvent::Failed {
+                request_id: Some(request_id),
+                message: reason.into(),
+            },
+            cx,
+        );
+    });
+    settle(&f, cx, child.id, request_id, TurnOutcome::Failed);
+    let submission = thread(&f, cx, child.id).submission.unwrap();
+    assert_eq!(submission["state"], "failed");
+    assert_eq!(submission["error"], reason);
+    assert_eq!(submission["accepted"], true);
+    assert_eq!(submission["text"], "Check inference");
+    assert!(
+        f.state
+            .read_with(cx, |state, _| state.conversations[&child.id]
+                .error
+                .is_none()),
+        "a provider refusal is not a model discovery failure"
+    );
+    let sent = reports(drain(&f));
+    assert!(matches!(&sent[..], [(from, to, SubagentReport {
+        turn, outcome: SubagentReportOutcome::Failed { reason: reported }, ..
+    }, _)] if *from == child.id && *to == parent.id && *turn == request_id && reported == reason));
+}
+
+#[gpui_kit::test]
 fn private_reports_and_followups_start_native_turns_without_space_consent(cx: &mut TestAppContext) {
     let f = open_with_network(cx, true);
     let parent = parent(&f, cx, "omp", None);

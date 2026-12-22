@@ -105,6 +105,74 @@ fn a_report_is_queued_for_the_parent_and_claimed_like_a_normal_message() {
 }
 
 #[test]
+fn a_claude_parent_receives_pending_reports_together_without_mixing_peer_mail() {
+    smol::block_on(async {
+        let fixture = Fixture::new();
+        let mut parent = peer(Uuid::new_v4(), "Parent");
+        parent.harness = "claude-code".into();
+        let a = child_of(&parent);
+        let b = child_of(&parent);
+        let network = &fixture.network;
+        parent.status = "Working".into();
+        network
+            .sync(vec![parent.clone(), a.clone(), b.clone()])
+            .await
+            .unwrap();
+        let first = network
+            .report(a.thread, parent.thread, completed(), "One".into())
+            .await
+            .unwrap();
+        let second = network
+            .report(b.thread, parent.thread, completed(), "Two".into())
+            .await
+            .unwrap();
+        network
+            .call(
+                token(&a),
+                Action::Send {
+                    recipient: parent.thread,
+                    body: "A separate message".into(),
+                    priority: Priority::Normal,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(network.claim(token(&parent)).await.unwrap().is_none());
+        parent.status = "Idle".into();
+        network.sync(vec![parent.clone(), a, b]).await.unwrap();
+        let batch = network.claim(token(&parent)).await.unwrap().unwrap();
+        assert_eq!(
+            batch
+                .messages
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>(),
+            [first, second]
+        );
+        network
+            .finish(batch.attempt, DeliveryOutcome::Delivered)
+            .await
+            .unwrap();
+        for (id, body) in [(first, "One"), (second, "Two")] {
+            let history = network
+                .call(
+                    token(&parent),
+                    Action::History {
+                        message: Some(id),
+                        query: None,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(history["messages"][0]["body"], body);
+        }
+        let mail = network.claim(token(&parent)).await.unwrap().unwrap();
+        assert_eq!(mail.messages[0].body, "A separate message");
+        assert!(mail.messages[0].report.is_none());
+    });
+}
+
+#[test]
 fn space_inbound_and_leave_do_not_interrupt_private_reports() {
     smol::block_on(async {
         let fixture = Fixture::new();

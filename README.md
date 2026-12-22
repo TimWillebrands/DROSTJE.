@@ -92,6 +92,8 @@ Wil je Cootje mode vergelijken met de standaardwerkwijze? Voer `DROSTJE_EVAL_OMP
 
 Een lokale Conversation vormt automatisch een inklapbare groep met haar Subagents in de zijbalk. Elk van die Subagents kan privé met de hoofdthread communiceren, niet met andere Subagents. Onder **Agents** volg je hun werk en lees je de groepsberichten. Rapporten en vervolgopdrachten kunnen betaalde beurten starten. Alleen voor communicatie tussen hoofdthreads moet je via **Join** deelnemen aan het Space-netwerk. **Leave** stopt die communicatie, niet de eigen groep.
 
+Is Claude Code de hoofdagent? Zodra die vrij is, krijgt hij een melding met de uitkomst van de afgeronde Subagents. Hij kan de rapporten via de berichtgeschiedenis ophalen. **Delivered** betekent dat Claude Code de melding heeft aangenomen, niet dat de agent de rapporten al heeft gelezen. Voor gewone berichten blijft het ontvangstbeleid van Claude Code gelden.
+
 ### Agents en worktrees
 
 Je kiest de agent per Conversation. Het model, de effort en de toestemmingsmodus staan onderaan de composer; de beschikbare keuzes verschillen per agent. Bij heropenen hervat de agent zijn eigen sessie.

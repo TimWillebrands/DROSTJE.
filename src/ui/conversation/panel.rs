@@ -351,21 +351,25 @@ pub(in crate::ui) fn render(
             .get("state")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("unknown");
-        let detail = submission
-            .get("error")
-            .and_then(serde_json::Value::as_str)
-            .map(|error| format!(" {error}."))
-            .unwrap_or_default();
+        let subject = if submission["accepted"] == true {
+            "Turn"
+        } else {
+            "Submission"
+        };
+        let mut warning = format!("{subject} {submission_state}. The draft was not resent.");
+        if let Some(error) = submission.get("error").and_then(serde_json::Value::as_str) {
+            warning.push(' ');
+            warning.push_str(error);
+        }
+        let warning = SharedString::from(warning);
         history = history.child(inset(
             v_flex()
+                .id("submission-recovery")
+                .test_support()
+                .role(Role::Group)
+                .aria_label(warning.clone())
                 .gap_1()
-                .child(
-                    Alert::warning(
-                        "unresolved-submission",
-                        format!("Submission {submission_state}.{detail} The draft was not resent."),
-                    )
-                    .small(),
-                )
+                .child(Alert::warning("unresolved-submission", warning).small())
                 .when(!active, |view| {
                     view.child(
                         h_flex()
