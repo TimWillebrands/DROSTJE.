@@ -828,3 +828,127 @@ async fn dismissed_commit_reports_git_failure_and_retains_the_form(cx: &mut Test
     drop(restore);
     quit(cx, &fixture).await;
 }
+
+fn git_in(root: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=DROSTJE.",
+            "-c",
+            "user.email=drostje@example.invalid",
+        ])
+        .args(args)
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?} failed in the fixture");
+}
+
+async fn diff_shows_context(
+    cx: &mut TestAppContext,
+    fixture: &Fixture,
+    conversation: ThreadId,
+    lines: usize,
+) {
+    until(
+        cx,
+        &format!("diff with {lines} context lines"),
+        Duration::from_secs(5),
+        |cx| {
+            let state = fixture.state.read(cx);
+            state.diff_context() == lines
+                && state
+                    .conversation_diff(conversation)
+                    .filter(|diff| !diff.loading)
+                    .and_then(|diff| diff.result.as_ref())
+                    .and_then(|result| result.as_ref().ok())
+                    .is_some_and(|diff| {
+                        diff.patch.contains("+changed")
+                            && diff
+                                .patch
+                                .lines()
+                                .filter(|line| line.starts_with(" line"))
+                                .count()
+                                == lines * 2
+                    })
+        },
+    )
+    .await;
+    draw_changes(cx, fixture).await;
+}
+
+#[gpui_kit::test]
+#[ignore = "requires disposable DROSTJE_RUNTIME_FIXTURE; adjusts diff context by keyboard and palette, no provider turn"]
+async fn diff_context_follows_keys_and_palette(cx: &mut TestAppContext) {
+    let fixture = open_fixture(cx, None).await;
+    let conversation = new_conversation(cx, &fixture).await;
+    let root = cx.read(|cx| fixture.state.read(cx).project().unwrap().root.clone());
+    let lines: Vec<_> = (1..=21).map(|line| format!("line{line}")).collect();
+    let committed = lines.join("\n") + "\n";
+    fs::write(root.join("context.txt"), &committed).unwrap();
+    git_in(&root, &["add", "context.txt"]);
+    git_in(&root, &["commit", "-qm", "context fixture"]);
+    fs::write(
+        root.join("context.txt"),
+        committed.replace("line11\n", "changed\n"),
+    )
+    .unwrap();
+    cx.dispatch_action(fixture.window.into(), commands::RefreshConversationDiff);
+    diff_shows_context(cx, &fixture, conversation, 3).await;
+
+    update_workspace(
+        cx,
+        fixture.window,
+        &fixture.workspace,
+        |workspace, window, cx| workspace.focus_region(Region::Thread, window, cx),
+    );
+    cx.run_until_parked();
+    cx.simulate_keystrokes(fixture.window.into(), "secondary-alt-l");
+    cx.run_until_parked();
+    for (key, expected) in [("+", 4), ("=", 5), ("shift-=", 6), ("-", 5)] {
+        cx.simulate_keystrokes(fixture.window.into(), key);
+        diff_shows_context(cx, &fixture, conversation, expected).await;
+    }
+    let list_focused = cx
+        .update_window(fixture.window.into(), |_, window, cx| {
+            fixture
+                .workspace
+                .read(cx)
+                .changes_cursor(conversation, window, cx)
+                .1
+        })
+        .unwrap();
+    assert!(list_focused, "changing the context keeps focus in the list");
+
+    cx.simulate_keystrokes(fixture.window.into(), "- - - - - -");
+    diff_shows_context(cx, &fixture, conversation, commands::MIN_DIFF_CONTEXT).await;
+    cx.read(|cx| {
+        let state = fixture.state.read(cx);
+        assert!(
+            commands::Command::DecreaseDiffContext
+                .disabled_reason(state)
+                .is_some()
+        );
+        assert!(
+            commands::Command::IncreaseDiffContext
+                .disabled_reason(state)
+                .is_none()
+        );
+    });
+
+    for (label, expected) in [
+        ("Increase diff context", 1),
+        ("Increase diff context", 2),
+        ("Decrease diff context", 1),
+    ] {
+        cx.dispatch_action(fixture.window.into(), commands::OpenPalette);
+        draw_changes(cx, &fixture).await;
+        cx.simulate_input(fixture.window.into(), label);
+        draw_changes(cx, &fixture).await;
+        cx.simulate_keystrokes(fixture.window.into(), "enter");
+        diff_shows_context(cx, &fixture, conversation, expected).await;
+    }
+
+    git_in(&root, &["reset", "-q", "--hard", "HEAD~1"]);
+    quit(cx, &fixture).await;
+}

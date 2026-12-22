@@ -82,11 +82,18 @@ impl AppState {
             .unwrap_or(DEFAULT_DIFF_CONTEXT)
     }
 
-    pub fn set_diff_context(&mut self, lines: usize) {
+    pub fn set_diff_context(&mut self, lines: usize, cx: &mut Context<Self>) {
         if self.diff_context() == lines {
             return;
         }
         self.set_setting(DIFF_CONTEXT, json!(lines));
+        let trees: Vec<_> = self.project_diffs.trees.keys().copied().collect();
+        for tree in trees {
+            if let Some(diff) = self.project_diffs.trees.get_mut(&tree) {
+                diff.invalidate_in_flight_read();
+            }
+            self.refresh_project_diff(tree, true, cx);
+        }
     }
 
     fn reconcile_reviewed_changes(&mut self, ids: impl IntoIterator<Item = ThreadId>) {
@@ -186,6 +193,10 @@ impl ProjectDiffState {
         }
         self.interested = interested;
         visible && (!was_visible || root_changed)
+    }
+
+    fn invalidate_in_flight_read(&mut self) {
+        self.generation = Uuid::new_v4();
     }
 
     fn begin_refresh(&mut self, explicit: bool) -> (Option<(Uuid, PathBuf)>, bool) {
@@ -705,6 +716,21 @@ mod tests {
             base,
             "an error is never the diff"
         );
+    }
+
+    #[test]
+    fn a_read_started_before_a_context_change_is_dropped_and_repeated() {
+        let mut diff = visible_diff();
+        let (stale, _) = diff.begin_refresh(true).0.unwrap();
+        diff.invalidate_in_flight_read();
+        assert!(diff.begin_refresh(true).0.is_none(), "one read at a time");
+        let completion = diff.complete(stale, read(Ok(Default::default()))).unwrap();
+        assert!(completion.refresh_again && diff.loading);
+        assert!(diff.result.is_none(), "the old context is never shown");
+        let (fresh, _) = diff.begin_refresh(true).0.unwrap();
+        let completion = diff.complete(fresh, read(Ok(Default::default()))).unwrap();
+        assert!(!completion.refresh_again && !diff.loading);
+        assert!(diff.result.is_some());
     }
 
     #[test]

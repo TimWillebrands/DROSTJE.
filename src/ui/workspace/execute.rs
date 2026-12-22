@@ -505,17 +505,13 @@ impl Workspace {
             }
             Command::IncreaseDiffContext | Command::DecreaseDiffContext => {
                 self.state.update(cx, |state, cx| {
-                    let Some(id) = state.conversation_thread().map(|thread| thread.id) else {
-                        return;
-                    };
                     let context = if command == Command::IncreaseDiffContext {
                         state.diff_context().saturating_add(1)
                     } else {
                         state.diff_context().saturating_sub(1)
                     }
                     .clamp(MIN_DIFF_CONTEXT, MAX_DIFF_CONTEXT);
-                    state.set_diff_context(context);
-                    state.refresh_conversation_diff(id, cx);
+                    state.set_diff_context(context, cx);
                     cx.notify();
                 });
                 None

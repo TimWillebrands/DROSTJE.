@@ -1236,6 +1236,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenChangeInNeovim, changes),
         KeyBinding::new("o", OpenChangeInNeovim, changes),
         KeyBinding::new("s", ToggleChangesLayout, changes),
+        KeyBinding::new("=", IncreaseDiffContext, changes),
+        KeyBinding::new("+", IncreaseDiffContext, changes),
+        KeyBinding::new("shift-=", IncreaseDiffContext, changes),
+        KeyBinding::new("-", DecreaseDiffContext, changes),
         KeyBinding::new("r", ToggleChangeReviewed::default(), changes),
         KeyBinding::new("escape", Dismiss, Some("Network && !Command && !PopupMenu && !Sheet && !Dialog")),
         KeyBinding::new("h", Dismiss, Some("Network && !Command && !PopupMenu && !Sheet && !Dialog")),
@@ -2496,6 +2500,12 @@ impl Render for Palette {
             }))
             .on_action(cx.listener(|this, _: &ToggleChangesLayout, w, cx| {
                 this.run(PaletteTarget::Command(Command::ToggleChangesLayout), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &IncreaseDiffContext, w, cx| {
+                this.run(PaletteTarget::Command(Command::IncreaseDiffContext), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DecreaseDiffContext, w, cx| {
+                this.run(PaletteTarget::Command(Command::DecreaseDiffContext), w, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleChangeReviewed, w, cx| {
                 this.run(PaletteTarget::Command(Command::ToggleChangeReviewed), w, cx)
