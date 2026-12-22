@@ -118,21 +118,26 @@ impl RenderOnce for SidebarSplit {
     }
 }
 
-fn tabs(conversation: bool, review: bool, details: bool) -> Vec<SidebarTab> {
-    if !conversation {
-        return vec![SidebarTab::Output, SidebarTab::Terminal];
-    }
-    let mut tabs = vec![SidebarTab::Changes];
-    if details {
-        tabs.push(SidebarTab::Details);
-    }
-    if review {
-        tabs.push(SidebarTab::Review);
+fn tabs(conversation: bool, review: bool, details: bool, issues: bool) -> Vec<SidebarTab> {
+    let mut tabs = Vec::with_capacity(if conversation { 8 } else { 3 });
+    if conversation {
+        tabs.push(SidebarTab::Changes);
+        if details {
+            tabs.push(SidebarTab::Details);
+        }
+        if review {
+            tabs.push(SidebarTab::Review);
+        }
     }
     tabs.push(SidebarTab::Output);
+    if issues {
+        tabs.push(SidebarTab::Issues);
+    }
     tabs.push(SidebarTab::Terminal);
-    tabs.push(SidebarTab::Agents);
-    tabs.push(SidebarTab::Browser);
+    if conversation {
+        tabs.push(SidebarTab::Agents);
+        tabs.push(SidebarTab::Browser);
+    }
     tabs
 }
 
@@ -140,6 +145,7 @@ fn label(tab: SidebarTab) -> &'static str {
     match tab {
         SidebarTab::Changes => "Changes",
         SidebarTab::Details => "Details",
+        SidebarTab::Issues => "Issues",
         SidebarTab::Output => "Output",
         SidebarTab::Terminal => "Terminal",
         SidebarTab::Agents => "Agents",
@@ -151,6 +157,7 @@ fn label(tab: SidebarTab) -> &'static str {
 fn toggle_command(tab: SidebarTab) -> Command {
     match tab {
         SidebarTab::Changes | SidebarTab::Details => Command::ToggleConversationDiffs,
+        SidebarTab::Issues => Command::ToggleThreadIssues,
         SidebarTab::Output => Command::ToggleOutput,
         SidebarTab::Terminal => Command::ToggleTerminal,
         SidebarTab::Agents => Command::ToggleAgents,
@@ -181,7 +188,12 @@ pub(in crate::ui) fn render(
             .as_ref()
             .is_some_and(|(thread, _)| *thread == id)
     });
-    let tabs = tabs(conversation, has_review, has_details);
+    let tabs = tabs(
+        conversation,
+        has_review,
+        has_details,
+        state.has_thread_issues(id),
+    );
     let active = Some(state.thread_sidebar_tab(id))
         .filter(|tab| tabs.contains(tab))
         .unwrap_or(tabs[0]);
@@ -229,6 +241,7 @@ pub(in crate::ui) fn render(
         SidebarTab::Review => state.review_state(id).is_some_and(|review| review.loading),
         SidebarTab::Terminal
         | SidebarTab::Details
+        | SidebarTab::Issues
         | SidebarTab::Output
         | SidebarTab::Agents
         | SidebarTab::Browser => false,
@@ -309,6 +322,16 @@ pub(in crate::ui) fn render(
             })
             .unwrap_or_else(|| div().p_3().child("No details selected").into_any_element()),
         SidebarTab::Review => crate::ui::changes::review::render(state, id, owner, cx),
+        SidebarTab::Issues => owner
+            .upgrade()
+            .and_then(|owner| owner.read(cx).issue_reader(id, cx))
+            .map(|reader| reader.into_any_element())
+            .unwrap_or_else(|| {
+                div()
+                    .p_3()
+                    .child("Issues are unavailable; reopen this Thread")
+                    .into_any_element()
+            }),
         SidebarTab::Browser => owner
             .upgrade()
             .and_then(|owner| owner.read(cx).sidebar_browser(id))

@@ -29,6 +29,7 @@ impl Workspace {
         match tab {
             SidebarTab::Terminal => self.sidebar_terminal(id).map(SidebarFocus::Terminal),
             SidebarTab::Browser => self.sidebar_browser(id).map(SidebarFocus::Browser),
+            SidebarTab::Issues => self.issue_reader_focus(id, cx).map(SidebarFocus::Handle),
             SidebarTab::Changes => self
                 .state
                 .read(cx)

@@ -173,6 +173,7 @@ pub struct Workspace {
     threads: ThreadPanels,
     terminals: TerminalPanels,
     pub(super) thread_terminals: BTreeMap<ThreadId, ThreadTerminal>,
+    issue_readers: BTreeMap<ThreadId, Entity<issues::IssueReader>>,
     pub(super) browsers: Browsers,
     pub(super) sidebar_sizes:
         Rc<RefCell<BTreeMap<ThreadId, Entity<gpui_kit::component::resizable::ResizableState>>>>,
@@ -313,6 +314,7 @@ impl Workspace {
             threads,
             terminals,
             thread_terminals: BTreeMap::new(),
+            issue_readers: BTreeMap::new(),
             browsers,
             sidebar_sizes: Rc::default(),
             composer_sizes: BTreeMap::new(),

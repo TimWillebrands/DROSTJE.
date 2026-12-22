@@ -1,6 +1,9 @@
 use super::*;
 use serde_json::json;
 
+mod reader;
+pub(super) use reader::read_item;
+
 fn api(
     client: &Client<'_>,
     method: &str,

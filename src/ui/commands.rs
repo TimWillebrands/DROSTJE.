@@ -103,6 +103,8 @@ gpui_kit::actions!(
         RefreshConversationDiff,
         ToggleChangesLayout,
         OpenChangeInNeovim,
+        ToggleThreadIssues,
+        RefreshThreadIssue,
         ToggleReview,
         RefreshReview,
         OpenPullRequest,
@@ -332,6 +334,7 @@ pub enum Command {
     ToggleChangesLayout,
     ToggleChangeReviewed,
     OpenChangeInNeovim,
+    ToggleThreadIssues,
     ToggleReview,
     RefreshReview,
     OpenPullRequest,
@@ -345,7 +348,7 @@ pub enum Command {
     InsertSlashCommand,
 }
 impl Command {
-    pub const ALL: [Self; 99] = [
+    pub const ALL: [Self; 100] = [
         Self::NewSpace,
         Self::RenameSpace,
         Self::DeleteSpace,
@@ -433,6 +436,7 @@ impl Command {
         Self::ToggleChangesLayout,
         Self::ToggleChangeReviewed,
         Self::OpenChangeInNeovim,
+        Self::ToggleThreadIssues,
         Self::ToggleReview,
         Self::RefreshReview,
         Self::OpenPullRequest,
@@ -536,6 +540,7 @@ impl Command {
             Self::ToggleChangesLayout => "Toggle side-by-side changes",
             Self::ToggleChangeReviewed => "Toggle file reviewed",
             Self::OpenChangeInNeovim => "Open in Neovim",
+            Self::ToggleThreadIssues => "Toggle thread issues",
             Self::ToggleReview => "Toggle pull request review",
             Self::RefreshReview => "Refresh pull request review",
             Self::OpenPullRequest => "Open pull request in browser",
@@ -641,6 +646,7 @@ impl Command {
             Self::ToggleChangesLayout => Box::new(ToggleChangesLayout),
             Self::ToggleChangeReviewed => Box::new(ToggleChangeReviewed::default()),
             Self::OpenChangeInNeovim => Box::new(OpenChangeInNeovim),
+            Self::ToggleThreadIssues => Box::new(ToggleThreadIssues),
             Self::ToggleReview => Box::new(ToggleReview),
             Self::RefreshReview => Box::new(RefreshReview),
             Self::OpenPullRequest => Box::new(OpenPullRequest),
@@ -855,6 +861,11 @@ impl Command {
                     },
                 }
             }
+            Self::ToggleThreadIssues => match state.thread() {
+                None => Some("Select a Thread first".into()),
+                Some(thread) => (!state.has_thread_issues(thread.id))
+                    .then(|| "This Thread has no linked issues or work items".into()),
+            },
             Self::ToggleReview | Self::RefreshReview | Self::OpenPullRequest => {
                 state.pull_request_reason()
             }
@@ -1075,6 +1086,9 @@ pub fn bind_keys(cx: &mut App) {
     let projects = Some(
         "ProjectsList && !Input && !NativeInput && !Command && !PopupMenu && !Sheet && !Dialog",
     );
+    let issue_reader = Some(
+        "IssueReader && !Input && !NativeInput && !Command && !PopupMenu && !Sheet && !Dialog",
+    );
     let thread = Some(
         "Thread && !Input && !NativeInput && !Browser && !Command && !PopupMenu && !Sheet && !Dialog",
     );
@@ -1180,6 +1194,12 @@ pub fn bind_keys(cx: &mut App) {
             Some("ProjectSearch && !Command && !PopupMenu && !Sheet && !Dialog"),
         ),
         KeyBinding::new("enter", OpenSelection, list),
+        KeyBinding::new("enter", Confirm, issue_reader),
+        KeyBinding::new("h", CollapseProject, issue_reader),
+        KeyBinding::new("left", CollapseProject, issue_reader),
+        KeyBinding::new("l", ExpandProject, issue_reader),
+        KeyBinding::new("right", ExpandProject, issue_reader),
+        KeyBinding::new("r", RefreshThreadIssue, issue_reader),
         KeyBinding::new("enter", OpenSubagent, Some("SubagentList > List")),
         KeyBinding::new("enter", OpenChangeInNeovim, changes),
         KeyBinding::new("o", OpenChangeInNeovim, changes),
@@ -2484,6 +2504,9 @@ impl Render for Palette {
                     w,
                     cx,
                 )
+            }))
+            .on_action(cx.listener(|this, _: &ToggleThreadIssues, w, cx| {
+                this.run(PaletteTarget::Command(Command::ToggleThreadIssues), w, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleReview, w, cx| {
                 this.run(PaletteTarget::Command(Command::ToggleReview), w, cx)

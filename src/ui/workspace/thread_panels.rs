@@ -382,6 +382,7 @@ impl Workspace {
             .filter(|(_, panel)| panel_visible(panel, dock, cx))
             .map(|(id, _)| *id)
             .collect();
+        self.sync_issue_readers(&visible, cx);
         self.state.update(cx, |state, cx| {
             for &id in &visible {
                 state.ensure_conversation(id);

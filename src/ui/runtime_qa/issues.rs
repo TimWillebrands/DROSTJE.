@@ -1,6 +1,93 @@
 use super::*;
 
 #[gpui_kit::test]
+#[ignore = "requires disposable DROSTJE_RUNTIME_FIXTURE; native issue reader navigation"]
+async fn issues_sidebar_reads_related_items_without_changing_the_link(cx: &mut TestAppContext) {
+    use crate::tracker::issues::{ReadItem, RelatedItem, Scope, Summary};
+    let fixture = open_fixture(cx, None).await;
+    let scope = Scope::from_url("https://dev.azure.com/acme/boards").unwrap();
+    let id = fixture.state.update(cx, |state, cx| {
+        state.set_setting("executables", json!({"az":fixture.data.join("missing-az")}));
+        state.new_conversation_in_workspace(None).unwrap();
+        let id = state.thread().unwrap().id;
+        state
+            .set_thread_issue(
+                state.project().unwrap().id,
+                id,
+                crate::model::IssueLink {
+                    scope: scope.web_url(),
+                    number: 12,
+                    title: "Update examples".into(),
+                },
+                true,
+            )
+            .unwrap();
+        cx.notify();
+        id
+    });
+    settle_frames(cx, &fixture);
+    cx.dispatch_action(fixture.window.into(), commands::ToggleThreadIssues);
+    let shown = |cx: &mut TestAppContext, selector: &'static str| {
+        settle_frames(cx, &fixture);
+        VisualTestContext::from_window(fixture.window.into(), cx)
+            .debug_bounds(selector)
+            .is_some()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !shown(cx, "reader-error") {
+        assert!(Instant::now() < deadline, "Missing CLI error was not shown");
+        smol::Timer::after(Duration::from_millis(20)).await;
+    }
+    update_workspace(
+        cx,
+        fixture.window,
+        &fixture.workspace,
+        |workspace, _, cx| {
+            workspace.present_test_issue(
+                id,
+                scope.clone(),
+                ReadItem {
+                    summary: Summary {
+                        number: 12,
+                        title: "Update examples".into(),
+                        kind: "User Story".into(),
+                        state: "Active".into(),
+                        iteration: None,
+                        assignees: vec![],
+                        labels: vec![],
+                    },
+                    body: "Add a worked example".into(),
+                    acceptance_criteria: Some("Include the expected result".into()),
+                    comments: Ok(crate::tracker::issues::Page {
+                        items: vec![],
+                        next: None,
+                    }),
+                    related: vec![RelatedItem {
+                        scope: scope.clone(),
+                        number: 24,
+                        relation: "Child".into(),
+                        title: Some("Check examples".into()),
+                    }],
+                    notes: vec![],
+                },
+                cx,
+            )
+        },
+    );
+    assert!(shown(cx, "reader-article"));
+    cx.simulate_keystrokes(fixture.window.into(), "l");
+    assert!(shown(cx, "reader-items"));
+    cx.simulate_keystrokes(fixture.window.into(), "j enter");
+    assert!(shown(cx, "reader-item-24"));
+    cx.simulate_keystrokes(fixture.window.into(), "h");
+    assert!(shown(cx, "reader-item-12"));
+    assert_eq!(
+        cx.read(|cx| fixture.state.read(cx).thread().unwrap().issues[0].number),
+        12
+    );
+}
+
+#[gpui_kit::test]
 #[ignore = "requires disposable DROSTJE_RUNTIME_FIXTURE; native Issues tracker form, with no provider call"]
 async fn issues_tracker_form_accepts_keyboard_input_and_keeps_invalid_values_open(
     cx: &mut TestAppContext,

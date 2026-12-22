@@ -161,6 +161,8 @@ Browserpagina’s hebben JavaScript en netwerktoegang met de rechten van de app.
 
 Open **Issues** via het Project-menu of commandopalet om issues te beheren en aan Threads te koppelen. In Azure Boards filter je op **Current sprint** of kies je **Current sprint first** om ook de rest te zien. Stel zo nodig een andere tracker of een ander team in via **Change tracker…**.
 
+Open **Issues** in de zijbalk van een Thread om de beschrijving, acceptatiecriteria en reacties te lezen. Ook werkitems van een gekoppeld pull request of een Factory-run verschijnen hier. Kies **Items** (`l`) om gekoppelde en gerelateerde items te bekijken. Ga met `j`/`k` naar een item en druk op Return om het te lezen. Met `h` ga je terug en met `r` vernieuw je het item.
+
 Aanmelden: `gh auth login` voor GitHub, `az login --allow-no-subscriptions` voor Azure Boards.
 
 ### Azure DevOps-pull requests

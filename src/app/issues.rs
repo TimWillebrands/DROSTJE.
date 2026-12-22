@@ -54,8 +54,66 @@ impl IssueContext {
 }
 
 impl AppState {
+    pub(crate) fn has_thread_issues(&self, id: ThreadId) -> bool {
+        self.thread_issues(id).next().is_some()
+    }
+
+    pub(crate) fn thread_issues(
+        &self,
+        id: ThreadId,
+    ) -> impl Iterator<Item = (Option<&str>, u64, &str)> {
+        let thread = self.snapshot.threads.iter().find(|thread| thread.id == id);
+        let linked = thread
+            .into_iter()
+            .flat_map(|thread| &thread.issues)
+            .map(|link| (Some(link.scope.as_str()), link.number, link.title.as_str()));
+        let review = thread
+            .and_then(|thread| thread.pull_request.as_ref())
+            .into_iter()
+            .flat_map(|pr| {
+                let scope = pr
+                    .url
+                    .split_once("/_git/")
+                    .map_or(pr.url.as_str(), |(scope, _)| scope);
+                pr.work_items
+                    .iter()
+                    .map(move |&number| (Some(scope), number, "Pull request"))
+            });
+        let factory = thread
+            .filter(|thread| thread.kind == ThreadKind::Factory)
+            .and_then(|thread| {
+                let configured = thread
+                    .factory
+                    .as_ref()
+                    .filter(|config| {
+                        config.source_kind == crate::model::FactorySourceKind::WorkItem
+                    })
+                    .and_then(|config| config.source.trim().parse::<i32>().ok())
+                    .filter(|id| *id > 0);
+                configured.or_else(|| {
+                    self.snapshot
+                        .launches
+                        .iter()
+                        .find(|launch| launch.factory_thread_id == id)
+                        .and_then(|launch| launch.work_item_id)
+                        .filter(|id| *id > 0)
+                })
+            });
+        linked
+            .chain(review)
+            .chain(factory.map(|number| (None, number as u64, "Factory")))
+    }
+
     pub(crate) fn issue_context(&self) -> Option<IssueContext> {
-        let project = self.project()?;
+        self.project_issue_context(self.project()?.id)
+    }
+
+    pub(crate) fn project_issue_context(&self, id: ProjectId) -> Option<IssueContext> {
+        let project = self
+            .snapshot
+            .projects
+            .iter()
+            .find(|project| project.id == id)?;
         let executable = |name| {
             self.snapshot
                 .settings

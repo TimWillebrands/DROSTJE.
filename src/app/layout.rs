@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarTab {
     Changes,
+    Issues,
     Output,
     Terminal,
     Agents,
@@ -11,11 +12,12 @@ pub enum SidebarTab {
     Details,
 }
 impl SidebarTab {
-    pub(super) fn from_saved(conversation: bool, saved: Option<&str>) -> Self {
+    fn from_saved(state: &AppState, id: ThreadId, saved: Option<&str>) -> Self {
         match saved {
             Some("terminal") => Self::Terminal,
             Some("output") => Self::Output,
-            _ if !conversation => Self::Output,
+            Some("issues") if state.has_thread_issues(id) => Self::Issues,
+            _ if !state.is_conversation(id) => Self::Output,
             Some("agents") => Self::Agents,
             Some("browser") => Self::Browser,
             Some("review") => Self::Review,
@@ -78,7 +80,8 @@ impl AppState {
 
     pub fn thread_sidebar_tab(&self, id: ThreadId) -> SidebarTab {
         SidebarTab::from_saved(
-            self.is_conversation(id),
+            self,
+            id,
             self.snapshot
                 .settings
                 .get("thread_sidebar_tab")
@@ -144,6 +147,7 @@ impl AppState {
                 .unwrap_or_default();
             match tab {
                 SidebarTab::Changes => tabs.remove(&key),
+                SidebarTab::Issues => tabs.insert(key, Value::String("issues".into())),
                 SidebarTab::Output => tabs.insert(key, Value::String("output".into())),
                 SidebarTab::Terminal => tabs.insert(key, Value::String("terminal".into())),
                 SidebarTab::Agents => tabs.insert(key, Value::String("agents".into())),

@@ -300,6 +300,9 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &OpenChangeInNeovim, w, cx| {
             this.execute(Command::OpenChangeInNeovim, w, cx)
         }))
+        .on_action(cx.listener(|this, _: &ToggleThreadIssues, w, cx| {
+            this.execute(Command::ToggleThreadIssues, w, cx)
+        }))
         .on_action(
             cx.listener(|this, _: &ToggleReview, w, cx| this.execute(Command::ToggleReview, w, cx)),
         )

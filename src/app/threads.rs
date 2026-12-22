@@ -486,6 +486,38 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn issues_sidebar_restores_only_while_the_thread_has_links(cx: &mut TestAppContext) {
+        use crate::app::SidebarTab;
+
+        let (_dir, state, project) = open(cx);
+        state.update(cx, |state, _| {
+            for (kind, fallback) in [
+                (ThreadKind::Conversation, SidebarTab::Changes),
+                (ThreadKind::Factory, SidebarTab::Output),
+            ] {
+                state.new_thread(kind).unwrap();
+                let id = state.selected_thread.unwrap();
+                let link = crate::model::IssueLink {
+                    scope: "https://github.com/acme/board".into(),
+                    number: 12,
+                    title: "Update examples".into(),
+                };
+                state.set_thread_issue(project, id, link.clone(), true).unwrap();
+                state.toggle_thread_sidebar(id, SidebarTab::Issues);
+                assert!(state.thread_sidebar_open(id));
+                assert_eq!(state.thread_sidebar_tab(id), SidebarTab::Issues);
+                state.toggle_thread_sidebar(id, SidebarTab::Issues);
+                assert!(!state.thread_sidebar_open(id));
+                assert_eq!(state.thread_sidebar_tab(id), SidebarTab::Issues);
+                state.toggle_thread_sidebar(id, SidebarTab::Issues);
+                state.set_thread_issue(project, id, link, false).unwrap();
+                assert!(state.thread_sidebar_open(id));
+                assert_eq!(state.thread_sidebar_tab(id), fallback);
+            }
+        });
+    }
+
+    #[gpui_kit::test]
     fn terminal_sidebar_persists_for_conversation_and_factory(cx: &mut TestAppContext) {
         let (_dir, state, _) = open(cx);
         state.update(cx, |state, _| {

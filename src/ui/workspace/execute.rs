@@ -493,6 +493,12 @@ impl Workspace {
                 });
                 None
             }
+            Command::ToggleThreadIssues => {
+                if let Some(id) = self.state.read(cx).thread().map(|thread| thread.id) {
+                    self.toggle_sidebar_tab(id, SidebarTab::Issues, window, cx);
+                }
+                None
+            }
             Command::ToggleReview => {
                 if let Some(id) = self.state.read(cx).conversation_thread().map(|t| t.id) {
                     self.toggle_sidebar_tab(id, SidebarTab::Review, window, cx);

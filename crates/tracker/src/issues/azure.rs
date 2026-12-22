@@ -1,5 +1,7 @@
 use super::*;
 use serde_json::json;
+mod reader;
+pub(super) use reader::read_item;
 mod sprints;
 use sprints::SprintSlice;
 pub(super) use sprints::sprints;
@@ -183,12 +185,20 @@ fn belongs(client: &Client<'_>, value: &Value) -> bool {
 
 fn work_item(client: &Client<'_>, id: u64) -> Result<Value, TrackerError> {
     let item = api(client, "GET", &format!("workitems/{id}"), "7.1", None)?;
-    if !belongs(client, &item) {
+    check_item(client, id, &item)?;
+    Ok(item)
+}
+
+fn check_item(client: &Client<'_>, id: u64, item: &Value) -> Result<(), TrackerError> {
+    if number(&item["id"])? != id {
+        return Err(invalid_response());
+    }
+    if !belongs(client, item) {
         return Err(TrackerError::NotFound(
             "This work item belongs to a different Azure DevOps project.".into(),
         ));
     }
-    Ok(item)
+    Ok(())
 }
 
 fn work_item_type(value: &Value) -> Result<WorkItemType, TrackerError> {

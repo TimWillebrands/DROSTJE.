@@ -200,6 +200,24 @@ pub struct WorkItemType {
 }
 
 #[derive(Clone, Debug)]
+pub struct ReadItem {
+    pub summary: Summary,
+    pub body: String,
+    pub acceptance_criteria: Option<String>,
+    pub comments: Result<Page<Comment>, TrackerError>,
+    pub related: Vec<RelatedItem>,
+    pub notes: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RelatedItem {
+    pub scope: Scope,
+    pub number: u64,
+    pub relation: String,
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Detail {
     pub summary: Summary,
     pub body: String,
@@ -271,6 +289,13 @@ impl Client<'_> {
         match self.scope.provider {
             Provider::GitHub => github::list(self, query, cursor),
             Provider::AzureDevOps => azure::list(self, query, cursor),
+        }
+    }
+
+    pub fn read_item(&self, number: u64) -> Result<ReadItem, TrackerError> {
+        match self.scope.provider {
+            Provider::GitHub => github::read_item(self, number),
+            Provider::AzureDevOps => azure::read_item(self, number),
         }
     }
 
