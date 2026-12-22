@@ -69,25 +69,26 @@ Terminaltabs blijven draaien als je van thread wisselt, maar beginnen na een app
 
 ### Cootje mode
 
-Open het commandopalet met `Cmd-Shift-P`, typ `cootje-setup` en druk op Return om direct naar **Settings → Cootje mode** te gaan.
+Typ `/cootje-mode` met je opdracht in de composer, bijvoorbeeld `/cootje-mode Zoek uit waarom de export vastloopt. Wijzig nog niets.` De agent kiest een aanpak voor die ene Turn. Cootje mode is gebaseerd op [pstack](https://github.com/cursor/plugins/tree/main/pstack) en werkt met alle zes de agents zonder extra installatie.
 
-Typ `/cootje-mode:setup` zonder verdere opdracht om de agent een interactieve wizard in de composer te laten openen. Kies een profiel voor kwaliteit, balans of zuinig gebruik, pas per rol de agent, het model en het redeneerniveau aan en controleer het overzicht. Je kunt annuleren, de keuzes alleen in deze Conversation gebruiken of ze expliciet opslaan in de bestaande projectinstructies. De wizard verandert je Settings niet.
+Typ `/cootje-mode` zonder opdracht voor de lijst of `/cootje-mode:` om zelf een aanpak te kiezen. Bij een naamconflict krijgt de opdracht van de agent voorrang.
 
-Typ `/cootje-mode` en je opdracht in de composer, bijvoorbeeld `/cootje-mode Zoek uit waarom de export vastloopt. Wijzig nog niets.` DROSTJE. voegt voor die ene Turn een werkwijze toe aan je prompt. Deze eigen uitwerking van [pstack](https://github.com/cursor/plugins/tree/main/pstack) werkt met alle zes de agents, zonder extra installatie.
+**Cootje mode instellen**
 
-Typ `/cootje-mode:` om een specifieke aanpak te kiezen. Met `/cootje-mode:how` volg je een codepad, met `/cootje-mode:arena` vergelijk je oplossingen voor dezelfde vraag, met `/cootje-mode:swarm` verdeel je onafhankelijk werk en met `/cootje-mode:interrogate` laat je wijzigingen beoordelen. Een gelijknamige opdracht die de agent zelf aanbiedt, krijgt voorrang.
+- Typ `/cootje-mode:setup` in de composer. De agent opent een wizard. Kies een profiel (kwaliteit, balans of zuinig) en pas per rol de agent, het model en het redeneerniveau aan. Controleer je keuzes en gebruik ze alleen in deze Conversation of sla ze op in de bestaande projectinstructies. Je kunt ook annuleren. De wizard wijzigt je Settings niet.
+- Open het commandopalet met `Cmd-Shift-P`, typ `cootje-setup` en druk op Return. In **Settings → Cootje mode** zet je de opdrachten aan of uit en kies je wanneer de agent werk verdeelt. Je kiest ook welke harnesses je voor uitvoering en beoordeling verkiest. Dat geeft de agent geen extra rechten.
 
-De gewone opdracht combineert de stappen die bij je vraag passen. Bij een bug laat je de agent bijvoorbeeld eerst het probleem aantonen en daarna dezelfde handeling opnieuw uitvoeren. Met `/cootje-mode:tdd` begin je bij een falende test. Met `/cootje-mode:interrogate` vraag je om bevindingen die de beoordelaar heeft aangetoond en de hoofdagent opnieuw heeft gecontroleerd. Typ alleen `/cootje-mode` voor de lijst met opdrachten.
+**Opdrachten**
 
-- `/cootje-mode:verify Maak een herhaalbare controle voor het exporteren van een leeg rapport.` Laat de agent de echte toepassing bedienen en per functie vastleggen hoe je het resultaat controleert. Gebruik `:maintain-verification` om die controles te vergelijken met de huidige code en toepassing.
-- `/cootje-mode:formal Onderzoek of een late bevestiging na een herstart tot een dubbele verzending kan leiden.` Laat de agent één eigenschap controleren, ook op een opzettelijk foutieve variant. Met `:maintain-formal` laat je het model of bewijs opnieuw toetsen na een wijziging. Met `:statechart` bekijk je de toestanden of bewijsstappen. Een begrensde controle geldt alleen binnen de onderzochte grenzen.
-- Met `:eval` vergelijk je agentgedrag op dezelfde opdrachten. Met `:help` zoek je een passende aanpak.
+- `/cootje-mode:help` helpt je kiezen. Met `/cootje-mode:how` volg je een codepad.
+- Met `/cootje-mode:arena` vergelijk je oplossingen voor dezelfde vraag. Met `/cootje-mode:swarm` verdeel je het werk in onafhankelijke delen. Met `/cootje-mode:eval` vergelijk je hoe agents dezelfde opdrachten uitvoeren.
+- Bij een bug toont de agent eerst het probleem aan en herhaalt na de reparatie dezelfde handeling. Met `/cootje-mode:tdd` begin je met een falende test. Bij `/cootje-mode:interrogate` controleert de hoofdagent de bevindingen van de beoordelaars door de fout zelf te reproduceren.
+- `/cootje-mode:verify Maak een herhaalbare controle voor het exporteren van een leeg rapport.` De agent bedient de toepassing en legt per functie vast hoe je het resultaat controleert. Met `/cootje-mode:maintain-verification` toets je die controles aan de huidige code en het gedrag van de toepassing.
+- `/cootje-mode:formal Onderzoek of een late bevestiging na een herstart tot een dubbele verzending kan leiden.` De agent toetst één eigenschap en gaat na of de controle een opzettelijk ingebouwde fout ontdekt. Met `/cootje-mode:maintain-formal` toets je het model of bewijs opnieuw na een wijziging. Met `/cootje-mode:statechart` bekijk je de toestanden of bewijsstappen.
 
-Gebruik ook voor de verkorte voorbeelden het voorvoegsel `/cootje-mode`. De agent meldt welke controles zijn uitgevoerd en welke niet lukten. DROSTJE. installeert geen verificatiegereedschap en een opdracht op zich garandeert geen bewijs.
+De agent meldt welke controles lukten en welke niet. DROSTJE. installeert zelf geen verificatiegereedschap. Een begrensde controle doet alleen uitspraken over de onderzochte gevallen.
 
-Voor een praktijkproef met en zonder Cootje mode voer je `DROSTJE_EVAL_OMP="$(command -v omp)" cargo test -p drostje --lib pstack_live_agent_outcomes -- --ignored --nocapture` uit. Dit start vier mogelijk betaalde OMP-beurten met je standaardmodel in tijdelijke mappen. De proef vereist Python 3 en vergelijkt een beoordeling zonder wijzigingen en een reparatie van dezelfde grensfout. De gewone tests doen geen betaalde oproepen.
-
-In **Settings → Cootje mode** zet je de ingebouwde opdrachten aan of uit en kies je hoe de agent werk verdeelt en welke harnesses je voor uitvoering en beoordeling verkiest. Dat zijn instructies, geen extra rechten.
+Wil je Cootje mode vergelijken met de standaardwerkwijze? Voer `DROSTJE_EVAL_OMP="$(command -v omp)" cargo test -p drostje --lib pstack_live_agent_outcomes -- --ignored --nocapture` uit. De proef vereist Python 3 en start vier mogelijk betaalde OMP-beurten met je standaardmodel in tijdelijke mappen. Met en zonder Cootje mode beoordeelt de agent dezelfde grensfout eerst zonder wijzigingen en repareert die in een aparte beurt. De gewone tests doen geen betaalde oproepen.
 
 Een lokale Conversation vormt automatisch een inklapbare groep met haar Subagents in de zijbalk. Elk van die Subagents kan privé met de hoofdthread communiceren, niet met andere Subagents. Onder **Agents** volg je hun werk en lees je de groepsberichten. Rapporten en vervolgopdrachten kunnen betaalde beurten starten. Alleen voor communicatie tussen hoofdthreads moet je via **Join** deelnemen aan het Space-netwerk. **Leave** stopt die communicatie, niet de eigen groep.
 
