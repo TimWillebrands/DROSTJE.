@@ -28,6 +28,7 @@ mod phones;
 use persistence::Write;
 pub use phones::{PHONE_SERVER_SETTING, PHONE_TOKEN_ENV_SETTING, PairedPhone, PhonePairingStatus};
 mod project_diff;
+pub(crate) mod pstack;
 mod session;
 pub use session::{ConversationSession, SpendStatus};
 mod issues;

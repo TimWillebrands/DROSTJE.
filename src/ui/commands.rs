@@ -1922,18 +1922,18 @@ impl Palette {
             .find(|candidate| candidate.id == thread)
             .map(|thread| crate::harness::display_name(&thread.harness).to_owned())
             .unwrap_or_default();
-        let reason = catalog.map_or_else(
-            || Some("Open the conversation harness first".to_owned()),
-            |catalog| catalog.unavailable_reason(),
-        );
-        let commands: Vec<_> = catalog
-            .map(|catalog| crate::ui::conversation::slash_commands::matches(catalog, ""))
-            .unwrap_or_default()
-            .into_iter()
-            .cloned()
-            .collect();
-        let mut group = CommandGroup::new().label(format!("{harness} commands"));
-        for command in &commands {
+        let reason = state.slash_command_reason(thread);
+        let commands = catalog
+            .map(|catalog| {
+                crate::ui::conversation::slash_commands::matches(
+                    catalog,
+                    "",
+                    state.pstack_enabled(),
+                )
+            })
+            .unwrap_or_default();
+        let mut group = CommandGroup::new().label(format!("{harness} commands and skills"));
+        for &command in &commands {
             let shown = command.clone();
             group = group.item(
                 CommandItem::new()
@@ -1942,8 +1942,12 @@ impl Palette {
                     .child(move |_, cx| crate::ui::conversation::slash_commands::row(&shown, cx)),
             );
         }
-        let names: Rc<Vec<String>> =
-            Rc::new(commands.into_iter().map(|command| command.name).collect());
+        let names: Rc<Vec<String>> = Rc::new(
+            commands
+                .into_iter()
+                .map(|command| command.name.clone())
+                .collect(),
+        );
         let confirm = cx.entity().downgrade();
         let cancel = cx.entity().downgrade();
         div()

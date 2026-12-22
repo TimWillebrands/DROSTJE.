@@ -67,6 +67,14 @@ In **Changes** bekijk je de diff inline of naast elkaar; `s` wisselt de weergave
 
 Terminaltabs blijven draaien als je van thread wisselt, maar beginnen na een app-herstart opnieuw.
 
+### Cootje mode
+
+Typ `/cootje-mode` en je opdracht in de composer, bijvoorbeeld `/cootje-mode Zoek uit waarom de export vastloopt. Wijzig nog niets.` DROSTJE. voegt voor die ene Turn een werkwijze toe aan je prompt. Deze eigen uitwerking van [pstack](https://github.com/cursor/plugins/tree/main/pstack) werkt met alle zes de agents, zonder extra installatie.
+
+Typ `/cootje-mode:` om een specifieke aanpak te kiezen. Met `/cootje-mode:how` volg je een codepad, met `/cootje-mode:arena` vergelijk je oplossingen voor dezelfde vraag, met `/cootje-mode:swarm` verdeel je onafhankelijk werk en met `/cootje-mode:interrogate` laat je wijzigingen beoordelen. Een gelijknamige opdracht die de agent zelf aanbiedt, krijgt voorrang.
+
+In **Settings → Cootje mode** zet je de ingebouwde opdrachten aan of uit en kies je hoe de agent werk verdeelt en welke harnesses je voor uitvoering en beoordeling verkiest. Dat zijn instructies, geen extra rechten. Alleen een lokale Conversation die met automatische bezorging deelneemt aan het Space-netwerk kan Subagents starten. Anders voert de agent de stappen zelf uit. Je volgt Subagents in **Agents**.
+
 ### Agents en worktrees
 
 Je kiest de agent per Conversation. Het model, de effort en de toestemmingsmodus staan onderaan de composer; de beschikbare keuzes verschillen per agent. Bij heropenen hervat de agent zijn eigen sessie.
@@ -116,7 +124,7 @@ Een nieuwe poging begint in een nieuwe Factory thread. Factory-processen draaien
 
 Wissel van Space via de kiezer linksboven, `Cmd-Alt-]` / `Cmd-Alt-[` of een horizontale tweevingerveeg boven Projects. Lopende agents werken verder. Threads en projecten kun je via **Move … to space…** verplaatsen.
 
-In **Settings → Appearance** kies je System, Light of Dark en een thema: Delft, Ink, Cootje of GPUI Kit Default. **Customize theme…** past accentkleur en papierkorrel aan, met directe preview. De prompteditor volgt het thema mee.
+In **Settings → General → Appearance** kies je System, Light of Dark en een thema: Delft, Ink, Cootje of GPUI Kit Default. **Customize theme…** past accentkleur en papierkorrel aan, met directe preview. De prompteditor volgt het thema mee.
 
 Eigen thema’s kun je als GPUI Kit ThemeSet-JSON in de map `themes` van je datamap zetten. Wijzigingen worden direct geladen. De lettertypes en hun licenties staan in [assets/fonts](assets/fonts).
 
@@ -192,7 +200,7 @@ Met de Android-app volg je Spaces, Threads en de geopende Conversation, ook onde
 3. Open een Conversation op je telefoon. Je ziet de laatste berichten, ook als de Conversation op de computer nog niet open stond, en leest live mee. Als DROSTJE. uitstaat, zie je de laatst bekende stand. Oudere berichten blijven op de computer.
 4. Typ onderaan een prompt en tik op de verzendknop. De computer start dan een Turn, net alsof je hem daar verstuurde. Werkt de agent nog, wacht hij op een antwoord of is de Conversation niet verbonden, dan zegt de app waarom verzenden nu niet kan. Krijgt de telefoon binnen een minuut geen bevestiging, dan meldt hij dat; kijk dan eerst in de Conversation voordat je opnieuw verstuurt. Een prompt die later dan twee minuten na verzenden aankomt, start niets.
 
-De app neemt het thema van de computer over: Delft, Ink, Cootje of je eigen thema, met accentkleur en papierkorrel. Kies je in **Settings → Appearance** voor System, dan volgt de telefoon zijn eigen lichte of donkere stand. Zolang de telefoon nog niet gekoppeld is, gebruikt hij Delft.
+De app neemt het thema van de computer over: Delft, Ink, Cootje of je eigen thema, met accentkleur en papierkorrel. Kies je in **Settings → General → Appearance** voor System, dan volgt de telefoon zijn eigen lichte of donkere stand. Zolang de telefoon nog niet gekoppeld is, gebruikt hij Delft.
 
 Ontkoppelen kan op de telefoon via **Unpair this phone** of op de computer via **Settings → Phones → Remove phone…**. Berichten zijn end-to-end versleuteld; de server ziet alleen versleutelde gegevens en willekeurige topicnamen.
 
@@ -204,7 +212,7 @@ Ontkoppelen kan op de telefoon via **Unpair this phone** of op de computer via *
 | Agent ontbreekt | Installeer de agent, log ermee in en controleer het pad in Settings → Tools. |
 | Changes blijft leeg | Controleer of de map een Git-repo is en kies **Refresh conversation changes** in de palette. |
 | Factory-run start niet | **Check readiness** toont wat er ontbreekt. |
-| Geen pull-requestinfo | Controleer je Azure-login en Settings → Diagnostics. |
+| Geen pull-requestinfo | Controleer je Azure-login en Settings → Tools → Diagnostics. |
 | Agentnetwerk levert niet af | Kies na een herstart **Resume** in de tab Agents. |
 | Er draait al een instantie | Sluit de andere DROSTJE. die dezelfde datamap gebruikt. |
 

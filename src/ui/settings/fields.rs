@@ -159,7 +159,13 @@ pub(super) fn select_field(
 
 impl SurfaceContent {
     pub(super) fn clear_field_error(&mut self, key: &str, cx: &mut Context<Self>) {
-        if self.error.is_some() && (self.error_field.is_none() || self.error_field == Some(key)) {
+        if self.error.is_some()
+            && (self.error_field.is_none()
+                || self.error_field == Some(key)
+                || (self.error_field == Some("remote_host") && key.starts_with("remote_"))
+                || (self.error_field == Some(crate::app::PHONE_SERVER_SETTING)
+                    && key == crate::app::PHONE_TOKEN_ENV_SETTING))
+        {
             self.error = None;
             self.error_field = None;
             cx.notify();
@@ -196,6 +202,20 @@ impl SurfaceContent {
 
     pub fn set_error(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
         self.error_field = error.downcast_ref::<FieldError>().map(|error| error.key);
+        if matches!(self.kind, DialogKind::Settings(_))
+            && let Some(key) = self.error_field
+        {
+            self.settings_id = format!("drostje-settings-{}", uuid::Uuid::new_v4()).into();
+            self.settings_focus = self
+                .select(key)
+                .map(|select| select.focus_handle(cx))
+                .or_else(|| {
+                    self.fields
+                        .iter()
+                        .find(|field| field.key == key)
+                        .map(|field| field.input.focus_handle(cx))
+                });
+        }
         self.error = Some(format!("{error:#}"));
         cx.notify();
     }

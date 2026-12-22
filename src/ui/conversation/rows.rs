@@ -1,8 +1,8 @@
 use super::{
-    blocks::block,
-    disclosure::{is_expanded, toggle},
+    blocks::{block, guarded_text},
+    disclosure::{disclosure, is_expanded, toggle},
     job_cards::{job_card, system_notice},
-    markdown::Markdown,
+    markdown::{Markdown, markdown_text},
     tool_runs::{RunCache, tool_run_header},
     tools::{ToolCall, ToolResult, tool_call_row, tool_card},
     {inset, mono},
@@ -108,6 +108,9 @@ pub(super) fn message(
         .content
         .iter()
         .filter_map(|block| match block {
+            ContentBlock::Text(text) if user_message => Some(
+                crate::app::pstack::split_prompt(text).map_or(text.as_str(), |(_, draft)| draft),
+            ),
             ContentBlock::Text(text) => Some(text.as_str()),
             ContentBlock::PeerMessage(peer) => Some(peer.body.as_str()),
             _ => None,
@@ -234,6 +237,49 @@ pub(super) fn message(
             ContentBlock::Image(_) if user_message => {
                 has_images = true;
                 images = images.child(block(item, identity, owner, markdown, cx));
+            }
+            ContentBlock::Text(text) if user_message => {
+                if let Some((workflow, draft)) = crate::app::pstack::split_prompt(text) {
+                    let key = format!("pstack:{identity}");
+                    let expanded = is_expanded(owner, &key, cx);
+                    body = body.child(
+                        h_flex()
+                            .gap_1()
+                            .child(disclosure(
+                                key,
+                                expanded,
+                                owner,
+                                Some(id),
+                                "Toggle Cootje mode instructions",
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Cootje mode instructions"),
+                            ),
+                    );
+                    if expanded {
+                        body = body.child(markdown_text(
+                            format!("{identity}:workflow"),
+                            workflow,
+                            markdown,
+                        ));
+                    }
+                    body = body.child(guarded_text(
+                        identity.clone(),
+                        draft,
+                        owner,
+                        Some(id),
+                        cx,
+                        || {
+                            markdown_text(format!("{identity}:draft"), draft, markdown)
+                                .into_any_element()
+                        },
+                    ));
+                } else {
+                    body = body.child(block(item, identity, owner, markdown, cx));
+                }
             }
             ContentBlock::Text(text) if message.role == "custom" => match JobNotice::parse(text) {
                 Some(notice) => {

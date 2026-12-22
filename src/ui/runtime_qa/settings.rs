@@ -7,7 +7,7 @@ async fn remote_host_settings_selection_and_failure_are_keyboard_safe(cx: &mut T
         settle_frames(cx, fixture);
         cx.update_window(fixture.window.into(), |_, window, cx| {
             window.render_frame(cx);
-            window.within("settings-sidebar").click("0-1", cx);
+            window.within("settings-sidebar").click("0-5", cx);
         })
         .unwrap();
         settle_frames(cx, fixture);

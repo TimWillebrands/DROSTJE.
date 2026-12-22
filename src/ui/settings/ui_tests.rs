@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui_kit::{
     AnyWindowHandle, AppContext, Entity, Focusable, ScrollDelta, TestAppContext,
-    component::{Root, Theme, ThemeMode},
+    component::{Root, Theme, ThemeMode, WindowExt},
     point, px,
     test::TestWindowExt,
 };
@@ -143,6 +143,22 @@ fn saved(cx: &mut TestAppContext, state: &Entity<AppState>) -> Rain {
     cx.read(|cx| Rain::from_setting(state.read(cx).snapshot.settings.get(RAIN_SETTING)))
 }
 
+fn save_from_select(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        for _ in 0..64 {
+            if window.find("dialog-confirm").focused() == Some(true) {
+                break;
+            }
+            window.press("shift-tab", cx);
+        }
+        assert_eq!(window.find("dialog-confirm").focused(), Some(true));
+        window.press("space", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn editing_mode_changes_only_after_saving_settings(cx: &mut TestAppContext) {
     let (window, state, workspace) = open(cx);
@@ -179,22 +195,123 @@ fn editing_mode_changes_only_after_saving_settings(cx: &mut TestAppContext) {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(cx.read(|cx| state.read(cx).editing_mode()), Some(before));
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            for _ in 0..64 {
-                if window.find("dialog-confirm").focused() == Some(true) {
-                    break;
-                }
-                window.press("shift-tab", cx);
-            }
-            assert_eq!(window.find("dialog-confirm").focused(), Some(true));
-            window.press("space", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
+        save_from_select(cx, window);
         assert!(cx.read(|cx| workspace.read(cx).dialog.is_none()));
         assert_eq!(cx.read(|cx| state.read(cx).editing_mode()), Some(after));
     }
+}
+
+#[gpui_kit::test]
+fn pstack_settings_are_searchable_and_saved_from_the_keyboard(cx: &mut TestAppContext) {
+    use crate::app::pstack::{Delegation, Preferences};
+
+    let (window, state, workspace) = open(cx);
+    state.update(cx, |state, _| {
+        state.set_setting("factory_data_root", serde_json::json!("relative"));
+    });
+    open_settings(cx, window, &workspace);
+    cx.update_window(window, |_, window, cx| {
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        for _ in 0..8 {
+            if window.has_focused_input(cx) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(window.has_focused_input(cx), "Tab reaches Settings search");
+        window.input("cootje mode", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            Theme::change(mode, Some(window), cx);
+            window.render_frame(cx);
+            assert!(window.find("pstack_enabled").visible(), "{mode:?}");
+        }
+    })
+    .unwrap();
+    for (key, steps) in [
+        ("pstack_enabled", 1),
+        ("pstack_delegation", 1),
+        ("pstack_worker", 1),
+        ("pstack_reviewer", 2),
+    ] {
+        cx.update_window(window, |_, window, cx| {
+            let focus = workspace
+                .read(cx)
+                .dialog
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .select(key)
+                .unwrap()
+                .focus_handle(cx);
+            for _ in 0..16 {
+                if focus.is_focused(window) {
+                    break;
+                }
+                window.press("tab", cx);
+            }
+            assert!(focus.is_focused(window), "Tab reaches {key}");
+            window.press("enter", cx);
+            for _ in 0..steps {
+                window.press("down", cx);
+            }
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        cx.read(|cx| Preferences::load(state.read(cx))),
+        Preferences::default()
+    );
+    save_from_select(cx, window);
+    assert_eq!(
+        dialog_error(cx, &workspace).as_deref(),
+        Some("Factory data root must be an absolute path.")
+    );
+    assert_eq!(
+        cx.read(|cx| Preferences::load(state.read(cx))),
+        Preferences::default()
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        assert!(window.find("factory_data_root").visible());
+        assert!(window.has_focused_input(cx));
+        window.press("secondary-a", cx);
+        let root = state.read(cx).data_dir.join("factory");
+        window.input(root.to_str().unwrap(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "secondary-enter");
+    cx.run_until_parked();
+    assert!(cx.read(|cx| workspace.read(cx).dialog.is_none()));
+    let saved = Preferences {
+        enabled: false,
+        delegation: Delegation::Parallel,
+        worker: Some("omp".into()),
+        reviewer: Some("pi".into()),
+    };
+    assert_eq!(cx.read(|cx| Preferences::load(state.read(cx))), saved);
+    open_settings(cx, window, &workspace);
+    assert_eq!(
+        cx.read(|cx| {
+            workspace
+                .read(cx)
+                .dialog
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .pstack_preferences(cx)
+        }),
+        saved
+    );
 }
 
 #[gpui_kit::test]

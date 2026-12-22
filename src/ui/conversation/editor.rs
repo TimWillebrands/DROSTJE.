@@ -94,11 +94,10 @@ impl PromptEditor {
             return None;
         };
         let draft = state.drafts.get(&DraftKey::Thread(*id))?;
-        let catalog = &state.conversations.get(id)?.slash_commands;
-        if let Some(refusal) = catalog.refusal(&draft.text) {
+        if let Some(refusal) = state.command_refusal(*id, &draft.text) {
             return Some((refusal, false));
         }
-        let command = catalog.invoked(&draft.text)?;
+        let command = state.draft_command(*id, &draft.text)?;
         let (_, arguments) = crate::harness::invocation(&draft.text)?;
         let hint = command
             .argument_hint
@@ -124,13 +123,23 @@ impl PromptEditor {
                     .flatten()
                     .and_then(|draft| completion_query(&draft.text, draft.cursor))
                     .and_then(|query| {
-                        let session = state.conversations.get(id)?;
-                        Some((*id, query.to_owned(), session.slash_commands.clone()))
+                        let catalog = &state.conversations.get(id)?.slash_commands;
+                        let commands =
+                            super::slash_commands::matches(catalog, query, state.pstack_enabled())
+                                .into_iter()
+                                .cloned()
+                                .collect();
+                        Some((
+                            *id,
+                            query.to_owned(),
+                            commands,
+                            catalog.unavailable_reason(),
+                        ))
                     })
             }
             _ => None,
         };
-        let Some((id, query, catalog)) = offer else {
+        let Some((id, query, commands, status)) = offer else {
             self.dismissed_query = None;
             view.update(cx, |view, cx| view.set_caret_popup(None, cx));
             return;
@@ -157,7 +166,7 @@ impl PromptEditor {
             }
         };
         completion.update(cx, |completion, cx| {
-            completion.set(id, &query, &catalog, cx)
+            completion.set(id, &query, commands, status, cx)
         });
         view.update(cx, |view, cx| {
             view.set_caret_popup(Some(completion.clone().into()), cx)

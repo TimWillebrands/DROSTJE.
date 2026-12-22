@@ -577,7 +577,7 @@ async fn thread_workspace_keyboard_and_themes(cx: &mut TestAppContext) {
         cx.read(|cx| fixture.state.read(cx).snapshot.settings["factory_data_root"].clone());
     cx.update_window(fixture.window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.within("settings-sidebar").click("0-0-3", cx);
+        window.within("settings-sidebar").click("0-2", cx);
     })
     .unwrap();
     cx.run_until_parked();

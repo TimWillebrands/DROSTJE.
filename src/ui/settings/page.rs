@@ -3,6 +3,7 @@ use super::{
     appearance::{ThemeNames, theme_choices},
     diagnostics::diagnostics_group,
     fields::{Choice, Controls, field_error},
+    pstack,
     rain::{rain_field_description, saved_rain, typed_rain},
     title_models::{
         LLAMA_MODEL_REFERENCE, chosen_llama_model, llama_model_choices, ollama_model_choices,
@@ -13,7 +14,7 @@ use crate::ui::{
     theme,
 };
 use crate::{
-    app::{AppState, EditingMode},
+    app::{AppState, EditingMode, pstack::Preferences},
     harness,
     model::ModelKey,
     titles,
@@ -22,7 +23,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Sizable, ThemeMode,
         alert::Alert,
-        setting::{SettingGroup, SettingItem, SettingPage, Settings},
+        setting::{SelectIndex, SettingGroup, SettingItem, SettingPage, Settings},
         v_flex,
     },
     prelude::FluentBuilder,
@@ -81,6 +82,7 @@ pub(super) fn settings_controls(
         window,
         cx,
     );
+    pstack::controls(Preferences::load(state), controls, window, cx);
     for (key, label) in [
         ("remote_host_id", "Host ID"),
         ("remote_host_name", "Host name"),
@@ -434,7 +436,7 @@ impl SurfaceContent {
             if !harness::CONVERSATION_HARNESSES.contains(&interactive_harness.as_str()) {
                 return Err(field_error(
                     "interactive_harness",
-                    "Choose omp, pi, or claude-code.",
+                    "Choose a supported Conversation harness.",
                 ));
             }
             let provider = self.value("provider", cx);
@@ -487,7 +489,9 @@ impl SurfaceContent {
         theme::validate_preferences(&mode, None, dark.as_deref(), cx)
             .map_err(|error| field_error("theme_dark", format!("{error:#}")))?;
         if let Some(host) = self.remote_host_config(state, project_id, cx)? {
-            state.save_remote_host(host)?;
+            state
+                .save_remote_host(host)
+                .map_err(|error| field_error("remote_host", format!("{error:#}")))?;
         }
         state
             .save_phone_server(
@@ -530,6 +534,10 @@ impl SurfaceContent {
             }),
         );
         state.set_setting("factory_data_root", json!(root));
+        let pstack = self.pstack_preferences(cx);
+        if pstack != Preferences::load(state) {
+            state.set_setting("pstack", json!(pstack));
+        }
         state.set_setting(titles::LLAMA_MODEL_SETTING, json!(llama_model));
         state.set_setting(
             titles::MODEL_SETTING,
@@ -649,7 +657,7 @@ impl SurfaceContent {
         let appearance = self.appearance_group(state, readonly, owner);
         let rain = self.rain_group(state, readonly, owner);
         let tools = fields(
-            "Tools",
+            "Executables",
             &[
                 "nvim", "omp", "pi", "claude", "codex", "opencode", "agy", "llama", "factory", "azdo",
                 "az", "gh",
@@ -704,24 +712,51 @@ impl SurfaceContent {
         let hosts = self.hosts_group(project_id, state, readonly, owner, cx);
         let diagnostics = diagnostics_group(state, owner);
         let phones = self.phones_groups(state, readonly, owner);
-        let settings = Settings::new(self.settings_id.clone())
-            .page(
-                SettingPage::new("Settings")
-                    .default_open(true)
+        let pstack = fields("Cootje mode instructions", &pstack::KEYS).description(
+            "Start a Draft with /cootje-mode followed by a task, or choose a workflow like /cootje-mode:swarm. Cootje mode applies only to that Turn. Harness choices guide delegation; they do not grant permissions.",
+        );
+        let destination = match self.error_field {
+            Some("remote_host") => "Hosts",
+            Some(crate::app::PHONE_SERVER_SETTING) => "Phones",
+            Some(LLAMA_MODEL_REFERENCE) => "Titles",
+            Some(
+                "factory_data_root"
+                | "factory_harness"
+                | "interactive_harness"
+                | "provider"
+                | "model",
+            ) => "Project",
+            _ => "General",
+        };
+        let mut settings = Settings::new(self.settings_id.clone());
+        for (page_ix, (title, groups)) in [
+            (
+                "General",
+                vec![fields("Composer", &[EditingMode::KEY]), appearance, rain],
+            ),
+            ("Cootje mode", vec![pstack]),
+            ("Project", vec![factory, project]),
+            ("Titles", vec![titles]),
+            ("Tools", vec![tools, diagnostics]),
+            ("Hosts", vec![hosts]),
+            ("Phones", phones),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if title == destination {
+                settings = settings.default_selected_index(SelectIndex {
+                    page_ix,
+                    group_ix: None,
+                });
+            }
+            settings = settings.page(
+                SettingPage::new(title)
+                    .default_open(title == "General")
                     .resettable(false)
-                    .groups([
-                        fields("Composer", &[EditingMode::KEY]),
-                        appearance,
-                        rain,
-                        tools,
-                        titles,
-                        factory,
-                        project,
-                        diagnostics,
-                    ]),
-            )
-            .page(SettingPage::new("Hosts").resettable(false).groups([hosts]))
-            .page(SettingPage::new("Phones").resettable(false).groups(phones));
+                    .groups(groups),
+            );
+        }
         v_flex()
             .id("dialog-body")
             .key_context("NativeInput")

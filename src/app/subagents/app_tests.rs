@@ -415,6 +415,46 @@ fn interrupted(native: &async_channel::Receiver<ConversationCommand>) -> bool {
 }
 
 #[gpui_kit::test]
+fn pstack_expands_only_at_dispatch_and_keeps_the_original_for_recovery(cx: &mut TestAppContext) {
+    let f = open(cx);
+    let runtime = parent(&f, cx, "claude-code", Some("default"));
+    let id = runtime.id;
+    let text = "/cootje-mode:interrogate review the import diff";
+    let message = Uuid::new_v4();
+    f.state.update(cx, |state, cx| {
+        let mut thread = state.thread().unwrap().clone();
+        thread.queued.push(QueuedMessage {
+            id: message,
+            text: text.into(),
+            attachments: Vec::new(),
+        });
+        state.save_thread(thread);
+        state.set_setting("pstack", json!({"enabled":false}));
+        state.send_queued_now(id, message, cx);
+        assert_eq!(state.thread().unwrap().queued[0].text, text);
+        assert!(!state.active_threads.contains(&id));
+        state.set_setting(
+            "pstack",
+            json!({"delegation":"parallel","worker":"pi","reviewer":"codex"}),
+        );
+        state.send_queued_now(id, message, cx);
+    });
+    let prompt = wait(cx, "pstack submission", |_| {
+        match runtime.native.try_recv() {
+            Ok(ConversationCommand::Submit { text, .. }) => Some(text),
+            _ => None,
+        }
+    });
+    assert!(prompt.contains("worker=pi, reviewer=codex"));
+    assert!(prompt.contains("Review without edits"));
+    let (_, displayed) = crate::app::pstack::split_prompt(&prompt).unwrap();
+    assert_eq!(displayed, text);
+    let saved = thread(&f, cx, id);
+    assert_eq!(saved.submission.unwrap()["text"], text);
+    assert!(saved.queued.is_empty());
+}
+
+#[gpui_kit::test]
 fn a_shared_spawn_creates_a_linked_child_that_is_saved_before_the_reply(cx: &mut TestAppContext) {
     let f = open(cx);
     let parent = parent(&f, cx, "claude-code", Some("default"));

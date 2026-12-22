@@ -7,6 +7,7 @@ mod layer;
 mod page;
 mod phones;
 mod presentation;
+mod pstack;
 mod rain;
 mod title_models;
 mod worktrees;
@@ -80,6 +81,7 @@ pub struct SurfaceContent {
     commit: Option<CommitDraft>,
     surface_id: Uuid,
     settings_id: SharedString,
+    settings_focus: Option<FocusHandle>,
     hosted: bool,
     owner: WeakEntity<Workspace>,
     state: Entity<AppState>,
@@ -221,6 +223,7 @@ impl SurfaceContent {
             commit,
             surface_id,
             settings_id: format!("drostje-settings-{surface_id}").into(),
+            settings_focus: None,
             hosted: false,
             owner,
             state,
@@ -384,8 +387,19 @@ impl SurfaceContent {
 }
 
 impl Render for SurfaceContent {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let surface = cx.entity().downgrade();
+        if let Some(focus) = self.settings_focus.take() {
+            let dialog = surface.clone();
+            window.on_next_frame(move |window, cx| {
+                if dialog
+                    .upgrade()
+                    .is_some_and(|dialog| dialog.read(cx).hosted)
+                {
+                    focus.focus(window, cx);
+                }
+            });
+        }
         let owner = self.owner.clone();
         let id = self.surface_id;
         let body = self.body(self.state.read(cx), &surface, cx);

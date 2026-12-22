@@ -17,11 +17,13 @@ pub fn completion_query(draft: &str, cursor: (usize, usize)) -> Option<&str> {
     (cursor.1 <= 1 + word && !typed.contains('/')).then_some(typed)
 }
 
-pub fn matches<'a>(catalog: &'a CommandCatalog, query: &str) -> Vec<&'a SlashCommand> {
+pub fn matches<'a>(
+    catalog: &'a CommandCatalog,
+    query: &str,
+    pstack: bool,
+) -> Vec<&'a SlashCommand> {
     let query = query.to_lowercase();
-    let mut ranked: Vec<_> = catalog
-        .commands()
-        .iter()
+    let mut ranked: Vec<_> = crate::app::pstack::commands(catalog, pstack)
         .filter(|command| command.blocked.is_none())
         .filter_map(|command| {
             let name = command.name.to_lowercase();
@@ -111,17 +113,15 @@ impl SlashCompletion {
         &mut self,
         thread: ThreadId,
         query: &str,
-        catalog: &CommandCatalog,
+        commands: Vec<SlashCommand>,
+        status: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let unchanged = self.thread == thread && self.query == query;
         let selected = self.selected().map(|command| command.name.clone());
-        let commands: Vec<SlashCommand> = matches(catalog, query).into_iter().cloned().collect();
-        let status = catalog.unavailable_reason().or_else(|| {
-            commands
-                .is_empty()
-                .then(|| format!("No commands match /{query}"))
-        });
+        let status = commands
+            .is_empty()
+            .then(|| status.unwrap_or_else(|| format!("No commands match /{query}")));
         if unchanged && commands == self.commands && status == self.status {
             return;
         }
@@ -279,7 +279,7 @@ mod tests {
             clear,
         ]);
         let names = |query| -> Vec<_> {
-            matches(&catalog, query)
+            matches(&catalog, query, false)
                 .into_iter()
                 .map(|command| command.name.as_str())
                 .collect()

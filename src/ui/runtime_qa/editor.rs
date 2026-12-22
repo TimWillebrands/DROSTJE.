@@ -460,6 +460,19 @@ async fn slash_command_popup_completes_at_the_caret(cx: &mut TestAppContext) {
             .is_none()),
         "completion never sends"
     );
+    cx.simulate_keystrokes(
+        fixture.window.into(),
+        "escape g g d G i / c o o t j e - m o d e",
+    );
+    until(cx, "Cootje mode selected", Duration::from_secs(5), |cx| {
+        selection(cx).as_deref() == Some("cootje-mode")
+    })
+    .await;
+    cx.simulate_keystrokes(fixture.window.into(), "tab");
+    until(cx, "Cootje mode inserted", Duration::from_secs(5), |cx| {
+        draft(cx) == "/cootje-mode " && note(cx).as_deref() == Some("/cootje-mode <task>")
+    })
+    .await;
     quit(cx, &fixture).await;
 }
 

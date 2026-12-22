@@ -508,11 +508,17 @@ impl AppState {
         let Some(session) = self.conversations.get(&id) else {
             return Some("Open the conversation harness first".into());
         };
+        if self.pstack_enabled() {
+            return None;
+        }
         session.slash_commands.unavailable_reason()
     }
 
     pub fn command_refusal(&self, id: ThreadId, text: &str) -> Option<String> {
-        self.conversations.get(&id)?.slash_commands.refusal(text)
+        let native = &self.conversations.get(&id)?.slash_commands;
+        native
+            .refusal(text)
+            .or_else(|| self.pstack_refusal(native, text))
     }
 
     pub fn submit_snapshot(&mut self, id: ThreadId, draft: DraftSnapshot, cx: &mut Context<Self>) {
@@ -556,6 +562,7 @@ impl AppState {
         if thread.kind != ThreadKind::Conversation || self.storage_error.is_some() {
             return;
         }
+        let expanded = self.pstack_prompt(id, &thread.harness, &text);
         let Some(session) = self.conversations.get_mut(&id) else {
             return;
         };
@@ -593,15 +600,17 @@ impl AppState {
         let sender = self.events.clone();
         cx.spawn(async move |this, cx| {
             let result = async {
-                let checked = images.clone(); let prompt = text.clone();
-                let size = smol::unblock(move || harness::submission_size(request_id, &prompt, &checked)).await?;
+                let prompt = expanded.unwrap_or_else(|| text.clone());
+                let (size, prompt, images) = smol::unblock(move || {
+                    harness::submission_size(request_id, &prompt, &images).map(|size| (size, prompt, images))
+                }).await?;
                 anyhow::ensure!(size <= crate::attachments::FRAME_LIMIT, "Prompt exceeds 1 MiB. Use Optimize images for sending, remove images, or reduce text.");
                 saved.recv().await.context("Persistence owner closed")?.map_err(anyhow::Error::msg)?;
-                commands.send(ConversationCommand::Submit { request_id, text: text.clone(), images }).await.context("Harness disconnected before submission")?;
+                commands.send(ConversationCommand::Submit { request_id, text: prompt, images }).await.context("Harness disconnected before submission")?;
                 Ok::<_, anyhow::Error>(())
             }.await;
             if result.is_ok() && wants_title {
-                let _ = this.update(cx, |this, cx| this.generate_title(id, text.clone(), false, cx));
+                let _ = this.update(cx, |this, cx| this.generate_title(id, text, false, cx));
             }
             if let Err(error) = result {
                 let _ = sender.send(AppEvent::Harness(id, generation, ConversationEvent::Failed { request_id: Some(request_id), message: format!("{error:#}") })).await;
@@ -711,6 +720,11 @@ impl AppState {
         let Some(mut thread) = self.snapshot.threads.iter().find(|t| t.id == id).cloned() else {
             return;
         };
+        if let Some(reason) = self.command_refusal(id, &thread.queued[0].text) {
+            self.subagent_start_failed(id, &reason);
+            self.notice(NoticeLevel::Warning, reason);
+            return;
+        }
         let message = thread.queued.remove(0);
         self.edit_thread(thread);
         self.submit_message(id, message.text, message.attachments, None, cx);
@@ -723,7 +737,10 @@ impl AppState {
         let Some(position) = thread.queued.iter().position(|m| m.id == message_id) else {
             return;
         };
-        if let Some(reason) = self.turn_start_reason(id, true) {
+        if let Some(reason) = self
+            .turn_start_reason(id, true)
+            .or_else(|| self.command_refusal(id, &thread.queued[position].text))
+        {
             self.notice(NoticeLevel::Warning, reason);
             return;
         }
