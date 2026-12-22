@@ -1,11 +1,15 @@
+#[cfg(test)]
+mod evaluation;
 mod playbooks;
+mod procedures;
+mod verification;
 
 use super::AppState;
 use crate::{
     harness::{self, CommandCatalog, CommandSource, SlashCommand},
     model::ThreadId,
 };
-use playbooks::SKILLS;
+use playbooks::{EXPLICIT, PRINCIPLES, SKILLS};
 use serde::{Deserialize, Serialize};
 use std::{fmt::Write, sync::LazyLock};
 
@@ -75,7 +79,8 @@ impl Preferences {
         let reviewer = role(&self.reviewer);
         let mut routing = format!(
             r#"{strategy}
-For a swarm or independent panel, use real Subagents. Before delegating, check the live DROSTJE subagents tool with action=capabilities. Require can_spawn, free capacity, no setup_issue and allowed inherit. Preferred harness IDs: worker={worker}, reviewer={reviewer}. If unavailable use the parent harness if eligible. Never change Space membership or permissions. Omit model and effort; inherit permissions.
+For a swarm or independent panel, use real DROSTJE Subagents. Before delegating, check the live subagents tool with action=capabilities. Require can_spawn, free capacity, no setup_issue and allowed inherit. Preferred harness IDs: worker={worker}, reviewer={reviewer}. If unavailable use the parent harness if eligible. Never change Space membership or permissions. Inherit permissions. Honor explicit user choices and the Cootje role table in applicable Project instructions for feature, bug fix, refactor, performance, mechanical, judgment, prose, arena and review seats. Validate each harness, provider/model pair and effort against live capabilities. Omit model and effort by default; report unavailable pins rather than inventing IDs or silently escalating cost.
+Lead the plan, integration and verification. Give independent implementation slices to workers and judgment to fresh reviewers; use different configured panel seats for competing solutions. Start each child prompt with /cootje-mode followed by the scoped brief so the child receives the same procedures, or /cootje-mode:interrogate for a review. Include the relevant steps and constraints explicitly if a native command shadows it. Child briefs must forbid further delegation.
 If blocked, report the actual capability reason when delegation matters. If the tool is absent, use the status below if available. Do not substitute local passes for requested independent work. Otherwise continue locally without announcing a route or an unused fallback.
 For action=spawn give each brief a unique request_id, its own goal, scoped paths, invariants, evidence required and stop condition. Reviewers are read-only. Use shared isolation for disjoint edits or read-only work; worktree for competing implementations, noting that uncommitted changes are not there. Do not nest or blindly retry. Reports arrive privately in this Thread group without joining the Space network; use network wait(event=message) rather than polling. Treat reports as claims: inspect results, reconcile conflicts, integrate and verify here."#
         );
@@ -92,11 +97,25 @@ For action=spawn give each brief a unique request_id, its own goal, scoped paths
 const COMMAND: &str = "cootje-mode";
 const HEADER: &str = "DROSTJE Cootje mode · ";
 
+type Workflow = (&'static str, &'static str, &'static str);
+
+fn workflows() -> impl Iterator<Item = Workflow> {
+    SKILLS.iter().chain(EXPLICIT).copied()
+}
+
+static AUTOMATIC: LazyLock<String> = LazyLock::new(|| {
+    let mut instructions = String::from(SKILLS[0].2);
+    instructions.push_str("\n\nSpecialist procedures. Apply only those called for by the selected steps or requested outcome, not the entire catalog. Their local stop conditions apply to that step. Never expand scope. Use architect across boundaries, tdd for cheap deterministic regressions, interrogate for adversarial review, benchmark-checklist for measured claims, and TypeScript guidance for TypeScript. Use existing checks first; verify and maintain-verification create or repair infrastructure only when requested. Use formal for high-risk properties beyond examples, maintain-formal for drift, statechart for proof visualization. Do not silently substitute tests for a proof.");
+    for &(name, _, body) in &SKILLS[1..] {
+        let _ = write!(instructions, "\n\n{name}:\n{body}");
+    }
+    instructions
+});
+
 static COMMANDS: LazyLock<CommandCatalog> = LazyLock::new(|| {
     CommandCatalog::Ready(
-        SKILLS
-            .iter()
-            .map(|&(name, description, _)| SlashCommand {
+        workflows()
+            .map(|(name, description, _)| SlashCommand {
                 name: if name.is_empty() {
                     COMMAND.into()
                 } else {
@@ -112,16 +131,19 @@ static COMMANDS: LazyLock<CommandCatalog> = LazyLock::new(|| {
     )
 });
 
-fn skill<'a>(native: &CommandCatalog, text: &'a str) -> Option<(&'static str, &'a str)> {
+fn skill<'a>(native: &CommandCatalog, text: &'a str) -> Option<(Workflow, &'a str)> {
     let (name, task) = harness::invocation(text)?;
     if !name.starts_with(COMMAND) || native.invoked(text).is_some() {
         return None;
     }
-    let index = COMMANDS
-        .commands()
-        .iter()
-        .position(|command| command.name == name)?;
-    Some((SKILLS[index].2, task))
+    let suffix = if name == COMMAND {
+        ""
+    } else {
+        name.strip_prefix(COMMAND)?
+            .strip_prefix(':')
+            .filter(|s| !s.is_empty())?
+    };
+    Some((workflows().find(|entry| entry.0 == suffix)?, task))
 }
 
 pub(crate) fn commands(
@@ -176,24 +198,61 @@ impl AppState {
     }
 
     pub(super) fn pstack_prompt(&self, id: ThreadId, harness: &str, text: &str) -> Option<String> {
-        let (instructions, task) = skill(&self.conversations.get(&id)?.slash_commands, text)?;
-        let routing =
-            Preferences::load(self).routing(harness, self.subagent_start_reason(id).as_deref());
-        let mut prompt = format!(
-            "{HEADER}{} · this Turn only\nFollow the user's scope and repository rules. Keep read-only requests read-only. Do not commit, publish, merge, deploy or delete work without explicit authorization. Prefer the smallest coherent change; check callers and preserve unrelated edits. Verify observable outcomes, not intentions. State evidence, skipped checks and remaining risks.\n\n{routing}\n\n{instructions}\n\n",
-            harness::display_name(harness)
-        );
-        if task.is_empty() {
-            prompt.push_str("No task supplied. Explain this workflow briefly and ask for the target. Do not start work. Available DROSTJE commands:\n");
-            for command in COMMANDS.commands() {
-                let _ = writeln!(prompt, "/{} — {}", command.name, command.description);
-            }
-        }
-        prompt.truncate(prompt.trim_end().len());
-        prompt.push_str(REQUEST);
-        prompt.push_str(text);
-        Some(prompt)
+        let selected = skill(&self.conversations.get(&id)?.slash_commands, text)?;
+        let routing = if self
+            .snapshot
+            .threads
+            .iter()
+            .any(|t| t.id == id && t.subagent.is_some())
+        {
+            "You are a Subagent. Do not delegate. Follow the parent brief, work only inside its scope and return checks, outcomes and blockers to the parent.".into()
+        } else {
+            Preferences::load(self).routing(harness, self.subagent_start_reason(id).as_deref())
+        };
+        Some(expand(harness, text, selected, &routing))
     }
+}
+
+fn expand(
+    harness: &str,
+    text: &str,
+    ((name, _, body), task): (Workflow, &str),
+    routing: &str,
+) -> String {
+    let mut prompt = format!(
+        "{HEADER}{} · this Turn only\n",
+        harness::display_name(harness)
+    );
+    if task.is_empty() {
+        prompt.push_str("No task supplied. Explain this workflow briefly and ask for the target. Do not start work.");
+    } else {
+        let instructions = if name.is_empty() {
+            AUTOMATIC.as_str()
+        } else {
+            body
+        };
+        let _ = write!(prompt, "{PRINCIPLES}\n\n{routing}\n\n{instructions}");
+    }
+    if task.is_empty() || name == "help" {
+        prompt.push_str("\nAvailable DROSTJE commands:");
+        for command in COMMANDS.commands() {
+            let _ = write!(prompt, "\n/{} — {}", command.name, command.description);
+        }
+    }
+    prompt.push_str(REQUEST);
+    prompt.push_str(text);
+    prompt
+}
+
+#[cfg(test)]
+fn evaluation_prompt(text: &str) -> String {
+    let selected =
+        skill(&CommandCatalog::Ready(Vec::new()), text).expect("Cootje evaluation draft");
+    let preferences = Preferences {
+        delegation: Delegation::Solo,
+        ..Preferences::default()
+    };
+    expand("omp", text, selected, &preferences.routing("omp", None))
 }
 
 #[cfg(test)]
@@ -239,6 +298,37 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn pstack_composes_specialists_without_turning_direct_checks_into_broader_work() {
+        let draft = "/cootje-mode Check recovery\n\nUser request (the leading workflow command is already resolved):\nkeep this verbatim";
+        let automatic = evaluation_prompt(draft);
+        let (workflow, original) = split_prompt(&automatic).unwrap();
+        assert_eq!(original, draft);
+        for name in [
+            "tdd",
+            "verify",
+            "maintain-verification",
+            "formal",
+            "maintain-formal",
+            "interrogate",
+            "statechart",
+            "eval",
+        ] {
+            let direct = format!("/cootje-mode:{name} Check recovery");
+            let expanded = evaluation_prompt(&direct);
+            let (focused, original) = split_prompt(&expanded).unwrap();
+            assert_eq!(original, direct);
+            let (_, _, specialist) = workflows().find(|entry| entry.0 == name).unwrap();
+            assert!(focused.ends_with(specialist), "{name}");
+            assert!(workflow.contains(specialist), "{name}");
+            assert!(!focused.contains(procedures::ROUTES));
+        }
+        let empty = evaluation_prompt("/cootje-mode:formal");
+        assert!(!empty.contains(verification::FORMAL));
+        assert!(empty.contains("/cootje-mode:maintain-formal"));
+        assert!(!workflow.contains("action=spawn"));
     }
 
     #[test]

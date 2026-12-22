@@ -458,6 +458,30 @@ fn pstack_expands_only_at_dispatch_and_keeps_the_original_for_recovery(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn pstack_child_keeps_its_scoped_draft_without_a_second_delegation(cx: &mut TestAppContext) {
+    let f = open(cx);
+    let parent = parent(&f, cx, "omp", None);
+    let draft = "/cootje-mode:formal Check acknowledgement ordering";
+    let child = child_of(&spawn(
+        &f,
+        cx,
+        &parent,
+        json!({"prompt": draft, "request_id": "ordering"}),
+    ));
+    let queued = thread(&f, cx, child);
+    assert_eq!(queued.queued[0].text, draft);
+    f.state.read_with(cx, |state, _| {
+        let prompt = state
+            .pstack_prompt(child, "omp", &queued.queued[0].text)
+            .unwrap();
+        let (workflow, original) = crate::app::pstack::split_prompt(&prompt).unwrap();
+        assert_eq!(original, draft);
+        assert!(workflow.contains("Do not delegate"));
+        assert!(!workflow.contains("action=spawn"));
+    });
+}
+
+#[gpui_kit::test]
 fn a_shared_spawn_creates_a_linked_child_that_is_saved_before_the_reply(cx: &mut TestAppContext) {
     let f = open(cx);
     let parent = parent(&f, cx, "claude-code", Some("default"));

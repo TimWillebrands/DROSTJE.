@@ -1,36 +1,16 @@
+use super::{procedures, verification};
+
+pub(super) const PRINCIPLES: &str = r#"Apply these rules where they affect the task. The user's scope, Project rules, permissions and delegation policy govern every procedure. A question, diagnosis, plan or review alone is read-only. No procedure grants authority to commit, publish, merge, deploy, install tools, schedule work or delete work. Preserve unrelated edits.
+Design from an actual caller. Show the data shape, owner and failure path before adding logic. If starting with this requirement would change the design, compare that design with the smallest local fix. Subtract obsolete work first. Prefer fewer concepts and visible state over layers, hidden coupling or flags. Reject a technically easy result that leaves the user's path incomplete. For consequential alternatives, run two or three cheap prototypes on identical inputs; compare before integrating. After two failed fixes with a shared assumption, test that assumption directly.
+Encode the domain in types: derive from authoritative schemas, distinguish identities, make invalid states unrepresentable, exhaust variants. Validate at external boundaries, not repeatedly inside. Split shared state by owner before serializing true single-writer invariants. Design for interruptions, duplicate events and partial completion; unknown outcomes stay unknown, never automatically retry or resubmit. Migrate callers and retire superseded APIs together; keep the target design, not temporary compatibility scaffolding.
+For substantial work track the chosen steps, dependencies, unchanged behavior and observable exit checks. Prefer a rerunnable tool for repetitive edits or checks. Verify each unit against its contract before relying on it; later changes invalidate affected evidence. Test observable behavior, not wiring. Trace failures to the first broken invariant. Check measured work, limiting resource, noise and output parity before using a number. Drive the actual affected surface; compilation, an unrelated test and another agent's claim are not proof. Report exact checks, decisive output, skipped checks and residual risk. Separate observation from inference.
+Keep bulk evidence with its owner; bring back reproducible findings. Resolve empirical questions by observation rather than waiting on the user; stop at missing authority or consequential unresolved intent. Encode recurring lessons in structure or checks before adding prose."#;
+
 pub(super) const SKILLS: &[(&str, &str, &str)] = &[
     (
         "",
         "Choose an engineering workflow for this task",
-        "Choose by the requested outcome, not keywords. Use only the steps that apply. For substantial work, make a short checklist with an observable finish condition and what must stay unchanged. Combine routes when needed; a question, diagnosis, plan or review alone is read-only.\n\
-         Understand and diagnose:\n\
-         - Investigation: follow one concrete input from entry to effect and cite the controlling branches. For intent, trace decisions through history; distinguish evidence from inference.\n\
-         - Runtime forensics: correlate a live symptom with a bounded observation and an unaffected interval. Trace the first divergence to its owner. Stop at diagnosis.\n\
-         - Trace forensics: check capture scope, units, sampling and gaps. Isolate the relevant window, follow a critical path or retention chain to source and report what the capture cannot establish.\n\
-         - Review: fix the comparison base and intended contract. Have reviewers challenge changed behavior from different angles. Reproduce suspected regressions, rank by impact and separate open risks.\n\
-         Change behavior or structure:\n\
-         - Bug fix: reduce the failing case, distinguish competing explanations with a targeted check, fix the earliest broken invariant, then replay both the failure and a nearby valid case.\n\
-         - Performance: measure representative work, locate the limiting step, change that step and repeat under matched conditions. Compare output as well as time.\n\
-         - Hillclimb: set a target, regression limits and stopping budget. Test one prediction per round against the best verified baseline. Keep only repeatable gains; stop at target, plateau or budget.\n\
-         - Feature: show the caller and failure path first. Choose where state lives, implement a complete slice through the real interface and check both new and preserved behavior.\n\
-         - Refactor: capture observable behavior before moving boundaries. Migrate consumers in checkable groups, compare results and remove obsolete paths once unused and safe to retire.\n\
-         - Prototype: name the decision and the observation that would change it. Compare minimal isolated alternatives with the same input; do not turn an experiment into production work.\n\
-         - Visual parity: match data, state, fonts, scale and viewport. Compare aligned captures, localize differences and recheck adjacent states. Report residual differences against the requested tolerance.\n\
-         - Skill authoring: derive triggers, exclusions, steps and evidence from a real example. Check a matching task and a near miss against the local format.\n\
-         - Evaluation: freeze representative cases and scoring rules, vary only the candidate, blind the reviewer to labels where possible and show regressions alongside improvements.\n\
-         Coordinate work:\n\
-         - Multi-phase plan: map dependencies, order independently verifiable milestones and give each an exit check and recovery point. Planning alone ends here.\n\
-         - Autonomous run: work toward a measurable stop condition in bounded steps. Track decisions and evidence. Stop at success, exhausted options or a permission boundary; do not schedule future work.\n\
-         - Independent changes: assign one owner per isolated change. Verify and review each exact revision and invalidate stale results after edits. Report readiness separately.\n\
-         - Stacked changes: stack only real dependencies. Check each layer against its parent and the combined result; recheck descendants after a base change. Leave the stack for review.\n\
-         - Resume: reconcile the handoff with the current revision, local edits and running work. Confirm the last completed check before proceeding from the first unmet condition.\n\
-         - Pause: stop at a safe boundary, account for outstanding workers and side effects, and return a handoff with state, evidence, uncertainty and the next safe action.\n\
-         Delivery and maintenance:\n\
-         - PR preparation: inspect the actual base-to-head diff and draft a title, motivation, behavior change, verification and rollout risks. Exclude unrelated work.\n\
-         - PR follow-up: check current conflicts, review threads and CI against the latest head. Separate patch failures from infrastructure problems. Recheck after any requested fixes.\n\
-         - Shipping: verify targets, approvals, required checks and recovery options bottom-up. Stop at the first unverified dependency. Readiness is not authorization.\n\
-         - Worktree cleanup: inventory ownership, active use, dirty or untracked files and unique commits. Protect uncertain entries and present exact candidates before any authorized removal.\n\
-         Never infer permission to commit, publish, merge, deploy or delete from a workflow. For an unmatched task, derive a short procedure from risks and checks. Close with the outcome, supporting evidence and any skipped checks that affect confidence.",
+        procedures::ROUTES,
     ),
     (
         "how",
@@ -60,12 +40,12 @@ pub(super) const SKILLS: &[(&str, &str, &str)] = &[
     (
         "architect",
         "Design from callers, data ownership and failure modes",
-        "Ground the design in actual callers, constraints and existing interfaces. Sketch ordinary use and failure handling before internals. Compare substantially different ownership or data models, including reusing what exists. Choose by invariants, coupling, migration cost and testability. Show the proposed contract, rejected trade-off and a verification path. Stop at the sketch for a checkpoint or design-only request. If implementation is requested, migrate real callers and revisit the design if they need repeated exceptions.",
+        "Start at two real call sites, including the awkward consumer or failed operation. Write the usage you want, then the smallest public signature, data shape and error semantics that allow it. Name who creates, owns, mutates, cancels and retires each value; draw state transitions for concurrent ownership. Compare materially different boundaries, including extending an existing type and eliminating the abstraction. Count assumptions and special cases the caller must carry. Choose by invariants, coupling, migration cost and testability. Show a rejected option and a check that distinguishes them. Stop at the sketch for a checkpoint or design-only request. If implementing, migrate the real consumers, retire obsolete paths and redesign if callers must repeatedly reach through the boundary.",
     ),
     (
         "arena",
         "Compare independent solutions to the same brief",
-        "Give each worker the same brief, starting point, constraints and acceptance examples. Set comparison criteria before seeing results. Keep candidates independent; isolate writes or compare read-only proposals. Have a reviewer judge anonymized candidates where possible on correctness first, then fit, complexity and evidence. Apply the same decisive check to each. Explain the winner and trade-offs, including if none qualify. Only for requested implementation, integrate one coherent solution and verify the combined result anew.",
+        "Freeze the original brief, revision including relevant uncommitted changes, constraints, acceptance checks and disqualifiers before spawning. Give two or more independent workers the same brief without others' proposals. Use separate Worktrees for edits, explicitly transfer only scoped changes and confirm identical baselines; if impossible disclose the mismatch and do not rank incomparable runs. Keep design-only competitors read-only. Collect each artifact, rationale, checks and limitations. Strip author and model labels, randomize order and have fresh judges cross-check candidates against the same rubric. Rerun decisive tests yourself on each artifact. Reject incorrect solutions before judging simplicity, fit and cost. Explain disagreements and why none qualify if applicable. Integrate the best compatible parts only for requested implementation, then retest the combined result from scratch.",
     ),
     (
         "swarm",
@@ -75,7 +55,7 @@ pub(super) const SKILLS: &[(&str, &str, &str)] = &[
     (
         "interrogate",
         "Challenge a change with evidence-backed review",
-        "Review without edits. Establish the exact base, head, scope and intended behavior. Give reviewers independent lenses such as contract violations, state transitions and downstream regressions. For each suspected defect identify a reachable trigger, expected and actual effects, and whether the change introduced it. Seek a minimal reproduction or decisive counterexample. Deduplicate by cause. Lead with confirmed findings by severity, with locations and evidence. Separate unverified risks and consequential dismissals with reasons. State coverage gaps even if nothing failed.",
+        verification::INTERROGATE,
     ),
     (
         "blast-radius",
@@ -85,7 +65,32 @@ pub(super) const SKILLS: &[(&str, &str, &str)] = &[
     (
         "tdd",
         "Prove a failure before changing production code",
-        "Choose the cheapest deterministic boundary that exposes the requested behavior. Write one consumer-facing example and run it against unchanged production code. Confirm it fails for the intended reason, not setup or compilation. If already green, find the missing distinguishing case rather than weakening the assertion. Make the smallest complete change, rerun the example and nearby cases, then simplify while keeping them green. Repeat per behavior. Report actual red and green evidence or the precise gap if execution was blocked.",
+        verification::TDD,
+    ),
+    (
+        "verify",
+        "Build and prove a repeatable check on the real product",
+        verification::VERIFY,
+    ),
+    (
+        "maintain-verification",
+        "Audit the feature map against source and live behavior",
+        verification::MAINTAIN_VERIFICATION,
+    ),
+    (
+        "formal",
+        "Check one invariant with a model checker or proof tool",
+        verification::FORMAL,
+    ),
+    (
+        "maintain-formal",
+        "Reconcile a model or proof with changed code and rerun it",
+        verification::MAINTAIN_FORMAL,
+    ),
+    (
+        "eval",
+        "Compare agent behavior on isolated, scored tasks",
+        "Freeze the decision, baseline and candidate, representative cases, near misses, prohibited effects, success thresholds and cost budget before running. Include a negative control that must fail. Use clean identical fixtures including the same local edits, model, effort, permissions and tools; vary only the intervention. Use fresh independent Conversations for each arm when allowed. Randomize order and hide arm labels from judges. Keep hidden consumer checks outside the writable fixture. Score actual outputs, tool traces, working changes, regressions and scope violations, not promises or prompt wording. Repeat noisy cases within budget. Show per-case evidence, failures, blocked runs, absolute counts and costs before recommending a change. No independent run means no comparative verdict.",
     ),
     (
         "benchmark-checklist",
@@ -95,7 +100,7 @@ pub(super) const SKILLS: &[(&str, &str, &str)] = &[
     (
         "statechart",
         "Map state transitions and look for broken invariants",
-        "Read only. Derive initial, intermediate and terminal states from actual handlers or a supplied model. Map events, guards, effects and ownership in a compact diagram or table. Check a named invariant against reachable transitions, including cancellation, duplicates and late results where relevant. Show the shortest counterexample you found with source references. Distinguish a checked proof from a bounded search or manual walkthrough and state what remains uncovered.",
+        verification::STATECHART,
     ),
     (
         "figure-it-out",
@@ -103,9 +108,14 @@ pub(super) const SKILLS: &[(&str, &str, &str)] = &[
         "Define the deliverable, non-goals, constraints and an independent way to recognize success. Map the largest unknowns to cheap observations that would change the approach. Order work by dependency and reversibility, giving each stage an artifact, check and stop condition. Carry out only the requested scope. If a check fails, test the assumption behind it before changing course. Return evidence against the original goal, not just completed steps.",
     ),
     (
+        "typescript-best-practices",
+        "Check TypeScript boundaries and type safety",
+        "Inspect the real tsconfig, generated schemas and public callers. Parse external unknown values once, narrow with evidence, derive shapes from source types and discriminate variants exhaustively. Avoid unchecked assertions, any, accidental widening and ambiguous optional fields. Check runtime behavior and compile valid and invalid usage with the Project's compiler settings.",
+    ),
+    (
         "show-me-your-work",
         "Summarize decisions and the evidence behind them",
-        "Provide a concise audit trail of consequential actions and decisions for the requested work. For each record the affected artifact or revision, decision, observable constraint, check and result. Include material failures, reversals and unresolved risks. Distinguish historical reports from fresh observations. Use a table in the reply unless a file was requested. Do not invent timestamps, results or rationales.",
+        "Keep a reviewable decision trail as work proceeds. Record revision, affected artifact, decision, observable constraint, check and result as tab-separated rows. Include failures, reversals and unresolved risks. Separate historical reports from fresh observations. Use the requested file if authorized, otherwise return the TSV in the reply. Do not invent timestamps, results or rationales.",
     ),
     (
         "correct",
@@ -120,7 +130,7 @@ pub(super) const SKILLS: &[(&str, &str, &str)] = &[
     (
         "no-comments",
         "Replace redundant comments with clearer code",
-        "Inspect the requested scope for comments that restate code, conceal an invariant or contradict behavior. Prefer a better name, smaller scope, explicit type or behavior check when it removes the need for explanation. Preserve licenses, tool directives, required safety reasoning, public contracts and non-obvious constraints. For review only, present findings; for requested edits, verify unchanged behavior and any generated documentation affected.",
+        "Have a fresh read-only reviewer where permitted classify changed comments: stale claim, restatement, missing abstraction or necessary constraint. Ask for the exact location, evidence and a non-prose replacement. Check each claim yourself. Prefer a name, smaller scope, explicit type or behavior check. Preserve licenses, tool directives, required safety reasoning, public contracts and non-obvious constraints. Review alone returns findings. For requested edits apply only verified improvements, then check unchanged behavior and generated documentation.",
     ),
     (
         "technical-writing",
@@ -131,5 +141,58 @@ pub(super) const SKILLS: &[(&str, &str, &str)] = &[
         "unslop",
         "Tighten prose without changing its meaning",
         "Edit the supplied writing for its actual audience. Preserve technical meaning, qualifiers, citations, literal commands and the author's voice. Replace generic claims with supported specifics, name the actor and action, cut repeated conclusions and remove ornamental structure. Check the revision against the original for lost caveats or invented certainty. Return the revised text directly unless a critique was requested.",
+    ),
+];
+
+pub(super) const EXPLICIT: &[(&str, &str, &str)] = &[
+    (
+        "help",
+        "Find the right Cootje mode command",
+        "Answer the specific workflow question using the catalog below. Recommend the smallest fitting command and return a ready-to-send example in the user's language. Explain what it checks and what requires permission. Do not execute it.",
+    ),
+    (
+        "setup",
+        "Choose harnesses, models and reasoning budgets per role",
+        "Inspect Settings preferences supplied in this Turn and live Subagent capabilities without spawning. If unavailable, explain the limitation. Use Settings → Cootje mode for Solo, Auto, Parallel and worker/reviewer harnesses. For finer choices, present supported provider/model IDs and reasoning efforts per role: feature, bug fix, refactor, performance, mechanical, judgment, prose, arena and review panel. Include harness default and the cost of parallel seats. Use a DROSTJE composer form for choices if available; never collect permissions or credentials. Return a Cootje role table with role, harness, provider, model and effort. Only on request, persist it in the Project's existing agent instructions, preserving unrelated rules and custom pins. Re-read and validate each choice against capabilities. Do not change access or start a trial.",
+    ),
+    (
+        "in-your-own-words",
+        "Play back the problem before starting",
+        "Restate the user's goal, current obstacle, constraints and observable finish in your own words. Separate assumptions from stated requirements. Highlight any contradiction and what would settle it. Stop before implementation unless explicitly asked to continue.",
+    ),
+    (
+        "reframe",
+        "Find precise terminology for an unfamiliar problem",
+        "Read the supplied examples and relevant Project files without changes. Compare two or three interpretations and the observations that distinguish them. Rank eight to twelve useful technical terms by how much they change the design. Tie each to the user's example and a verified reference where available. Borrow analogies from neighboring fields, explain where each fails, and rewrite the request using the strongest interpretation. Flag unverified links; do not solve the rewritten task.",
+    ),
+    (
+        "ketchup",
+        "Catch up on work and pending decisions in this Conversation",
+        "Read only the available record since the user's previous message. Explain what changed, failed, remains uncertain and needs a decision. Show before and after with a compact diagram where useful. For each open decision give options, consequences and a recommendation. Distinguish reported results from verified state. Do not resume work.",
+    ),
+    (
+        "ketchup-video",
+        "Turn the Conversation catch-up into a subtitled presentation",
+        "Use the available Conversation since the previous user message. Build a short self-contained subtitled slide presentation of actual changes, checks, blockers and pending decisions. Use a DROSTJE artifact with timed slides, accessible play, pause, replay and scrubbing, and a static transcript. For requested video files render with available local tools and check duration, playback and caption alignment; report missing tools rather than calling slides a video. Keep decisions readable below the presentation.",
+    ),
+    (
+        "bro",
+        "Restate the last answer in everyday language",
+        "Rewrite the preceding answer for a non-specialist. Start with what changed for the user, give a concrete example and preserve risks, uncertainty, required decisions and exact commands. Define unavoidable jargon once. No new work.",
+    ),
+    (
+        "automate-me",
+        "Draft a personal workflow from repeated work",
+        "Use only authorized Conversation examples. Identify repeated triggers, corrections, methods and evidence, separating one-offs and conflicting preferences. Remove secrets and incidental Project details. Draft a personal skill with positive and negative triggers, explicit authority limits, Cootje mode handoff, ordered checks and stop conditions. Replay a matching case and a near miss, show what would change, and return the draft without installing it unless requested.",
+    ),
+    (
+        "no-prose",
+        "Find agent instructions that can be enforced or removed",
+        "Inventory scoped agent instructions, rules and skills. Map each requirement to an owner and an observable failure. Prefer types, lint or tests to repeated prose. For uncertain text compare fresh blinded runs on the same fixtures with and without it. Preserve safety, legal, access and non-obvious constraints. Rank by demonstrated redundancy, retain inconclusive cases and edit only when authorized. Rerun affected checks and report the evidence and size delta.",
+    ),
+    (
+        "make-bot-ui",
+        "Build an interactive page that returns actions to this Conversation",
+        "Map user decisions to a small DROSTJE artifact. Keep previews local; submit only deliberate named actions through a composer form or drostje.send. Escape untrusted text, validate incoming values and preserve inputs on correction. Never embed credentials, ask for permissions, auto-submit or retry unknown delivery. Verify keyboard interaction, validation and receipt states. For an external bot use only the requested authorized integration; never expose tokens or a private endpoint in page code. Report missing capabilities.",
     ),
 ];
