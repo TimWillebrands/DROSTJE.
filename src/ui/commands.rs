@@ -104,6 +104,8 @@ gpui_kit::actions!(
         ToggleBackgroundJobs,
         RefreshConversationDiff,
         ToggleChangesLayout,
+        IncreaseDiffContext,
+        DecreaseDiffContext,
         OpenChangeInNeovim,
         ToggleThreadIssues,
         RefreshThreadIssue,
@@ -209,6 +211,9 @@ pub struct OpenFileReference {
 
 pub const REVIEWED_LABEL: &str = "Reviewed";
 pub const VIEW_HOST_FILE_LABEL: &str = "View Host file";
+
+pub const MIN_DIFF_CONTEXT: usize = 0;
+pub const MAX_DIFF_CONTEXT: usize = 100;
 
 #[derive(Clone, Default, PartialEq, Action)]
 #[action(no_json)]
@@ -336,6 +341,8 @@ pub enum Command {
     ToggleBackgroundJobs,
     RefreshConversationDiff,
     ToggleChangesLayout,
+    IncreaseDiffContext,
+    DecreaseDiffContext,
     ToggleChangeReviewed,
     OpenChangeInNeovim,
     ToggleThreadIssues,
@@ -352,7 +359,7 @@ pub enum Command {
     InsertSlashCommand,
 }
 impl Command {
-    pub const ALL: [Self; 102] = [
+    pub const ALL: [Self; 104] = [
         Self::NewSpace,
         Self::RenameSpace,
         Self::DeleteSpace,
@@ -440,6 +447,8 @@ impl Command {
         Self::ToggleBackgroundJobs,
         Self::RefreshConversationDiff,
         Self::ToggleChangesLayout,
+        Self::IncreaseDiffContext,
+        Self::DecreaseDiffContext,
         Self::ToggleChangeReviewed,
         Self::OpenChangeInNeovim,
         Self::ToggleThreadIssues,
@@ -546,6 +555,8 @@ impl Command {
             Self::ToggleBackgroundJobs => "Toggle background jobs",
             Self::RefreshConversationDiff => "Refresh conversation changes",
             Self::ToggleChangesLayout => "Toggle side-by-side changes",
+            Self::IncreaseDiffContext => "Increase diff context",
+            Self::DecreaseDiffContext => "Decrease diff context",
             Self::ToggleChangeReviewed => "Toggle file reviewed",
             Self::OpenChangeInNeovim => "Open in Neovim",
             Self::ToggleThreadIssues => "Toggle thread issues",
@@ -654,6 +665,8 @@ impl Command {
             Self::ToggleBackgroundJobs => Box::new(ToggleBackgroundJobs),
             Self::RefreshConversationDiff => Box::new(RefreshConversationDiff),
             Self::ToggleChangesLayout => Box::new(ToggleChangesLayout),
+            Self::IncreaseDiffContext => Box::new(IncreaseDiffContext),
+            Self::DecreaseDiffContext => Box::new(DecreaseDiffContext),
             Self::ToggleChangeReviewed => Box::new(ToggleChangeReviewed::default()),
             Self::OpenChangeInNeovim => Box::new(OpenChangeInNeovim),
             Self::ToggleThreadIssues => Box::new(ToggleThreadIssues),
@@ -850,11 +863,19 @@ impl Command {
             | Self::ToggleBackgroundJobs
             | Self::RefreshConversationDiff
             | Self::ToggleChangesLayout
+            | Self::IncreaseDiffContext
+            | Self::DecreaseDiffContext
             | Self::ToggleChangeReviewed
             | Self::OpenChangeInNeovim
                 if state.conversation_thread().is_none() =>
             {
                 Some("Select a conversation first.".into())
+            }
+            Self::IncreaseDiffContext if state.diff_context() >= MAX_DIFF_CONTEXT => {
+                Some("Already at the maximum diff context".into())
+            }
+            Self::DecreaseDiffContext if state.diff_context() == MIN_DIFF_CONTEXT => {
+                Some("Already at the minimum diff context".into())
             }
             Self::JoinSpaceNetwork | Self::LeaveSpaceNetwork | Self::ResumeNetworkDelivery => {
                 match state.conversation_thread() {

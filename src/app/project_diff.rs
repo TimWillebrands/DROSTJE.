@@ -20,6 +20,8 @@ pub struct ProjectDiffState {
 }
 
 const REVIEWED_CHANGES: &str = "reviewed_changes";
+const DIFF_CONTEXT: &str = "diff_context";
+const DEFAULT_DIFF_CONTEXT: usize = 3;
 
 impl ProjectDiffs {
     pub(super) fn from_settings(settings: &BTreeMap<String, Value>) -> Self {
@@ -69,6 +71,22 @@ impl AppState {
         if let Ok(value) = serde_json::to_value(&self.project_diffs.reviewed) {
             self.set_setting(REVIEWED_CHANGES, value);
         }
+    }
+
+    pub fn diff_context(&self) -> usize {
+        self.snapshot
+            .settings
+            .get(DIFF_CONTEXT)
+            .and_then(|value| value.as_u64())
+            .map(|lines| lines as usize)
+            .unwrap_or(DEFAULT_DIFF_CONTEXT)
+    }
+
+    pub fn set_diff_context(&mut self, lines: usize) {
+        if self.diff_context() == lines {
+            return;
+        }
+        self.set_setting(DIFF_CONTEXT, json!(lines));
     }
 
     fn reconcile_reviewed_changes(&mut self, ids: impl IntoIterator<Item = ThreadId>) {
@@ -445,6 +463,7 @@ impl AppState {
         if self.shutting_down {
             return;
         }
+        let context = self.diff_context();
         let Some(diff) = self.project_diffs.trees.get_mut(&id) else {
             return;
         };
@@ -463,7 +482,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let read = smol::unblock(move || {
                 read_with_fingerprint(
-                    platform::working_tree_diff_cached(&root, previous)
+                    platform::working_tree_diff_cached(&root, context, previous)
                         .map_err(|error| format!("{error:#}")),
                 )
             })
