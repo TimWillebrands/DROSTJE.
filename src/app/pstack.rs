@@ -52,7 +52,25 @@ impl Preferences {
             .unwrap_or_default()
     }
 
-    fn routing(&self, parent: &str, start_reason: Option<&str>) -> String {
+    fn routing(&self, parent: &str, start_reason: Option<&str>, setup: bool) -> String {
+        let role = |choice: &Option<String>| {
+            choice
+                .as_deref()
+                .and_then(|name| {
+                    harness::CONVERSATION_HARNESSES
+                        .into_iter()
+                        .find(|id| *id == name)
+                })
+                .unwrap_or(parent)
+        };
+        let worker = role(&self.worker);
+        let reviewer = role(&self.reviewer);
+        if setup {
+            return format!(
+                "Settings → Cootje mode: delegation={:?}, Conversation={parent}, worker={worker}, reviewer={reviewer}. These are defaults, not permission to delegate.",
+                self.delegation
+            );
+        }
         let strategy = match self.delegation {
             Delegation::Solo => {
                 return "Solo is selected in Settings → Cootje mode. Do not delegate. If the user requires multiple agents, explain the setting instead of simulating a swarm or independent review.".into();
@@ -64,19 +82,6 @@ impl Preferences {
                 "Delegate when requested or when independent work or a second opinion justifies it. Keep small or coupled tasks local."
             }
         };
-        let role = |choice: &Option<String>| {
-            choice
-                .as_deref()
-                .and_then(|name| {
-                    harness::CONVERSATION_HARNESSES
-                        .iter()
-                        .copied()
-                        .find(|candidate| *candidate == name)
-                })
-                .unwrap_or(parent)
-        };
-        let worker = role(&self.worker);
-        let reviewer = role(&self.reviewer);
         let mut routing = format!(
             r#"{strategy}
 For a swarm or independent panel, use real DROSTJE Subagents. Before delegating, check the live subagents tool with action=capabilities. Require can_spawn, free capacity, no setup_issue and allowed inherit. Preferred harness IDs: worker={worker}, reviewer={reviewer}. If unavailable use the parent harness if eligible. Never change Space membership or permissions. Inherit permissions. Honor explicit user choices and the Cootje role table in applicable Project instructions for feature, bug fix, refactor, performance, mechanical, judgment, prose, arena and review seats. Validate each harness, provider/model pair and effort against live capabilities. Omit model and effort by default; report unavailable pins rather than inventing IDs or silently escalating cost.
@@ -123,7 +128,7 @@ static COMMANDS: LazyLock<CommandCatalog> = LazyLock::new(|| {
                 },
                 aliases: Vec::new(),
                 description: description.into(),
-                argument_hint: Some("<task>".into()),
+                argument_hint: (name != "setup").then(|| "<task>".into()),
                 source: CommandSource::Other("DROSTJE".into()),
                 blocked: None,
             })
@@ -198,7 +203,8 @@ impl AppState {
     }
 
     pub(super) fn pstack_prompt(&self, id: ThreadId, harness: &str, text: &str) -> Option<String> {
-        let selected = skill(&self.conversations.get(&id)?.slash_commands, text)?;
+        let selected @ ((name, _, _), _) =
+            skill(&self.conversations.get(&id)?.slash_commands, text)?;
         let routing = if self
             .snapshot
             .threads
@@ -207,7 +213,11 @@ impl AppState {
         {
             "You are a Subagent. Do not delegate. Follow the parent brief, work only inside its scope and return checks, outcomes and blockers to the parent.".into()
         } else {
-            Preferences::load(self).routing(harness, self.subagent_start_reason(id).as_deref())
+            Preferences::load(self).routing(
+                harness,
+                self.subagent_start_reason(id).as_deref(),
+                name == "setup",
+            )
         };
         Some(expand(harness, text, selected, &routing))
     }
@@ -223,7 +233,10 @@ fn expand(
         "{HEADER}{} · this Turn only\n",
         harness::display_name(harness)
     );
-    if task.is_empty() {
+    let needs_task = task.is_empty() && name != "setup";
+    if name == "setup" {
+        let _ = write!(prompt, "{routing}\n\n{body}");
+    } else if needs_task {
         prompt.push_str("No task supplied. Explain this workflow briefly and ask for the target. Do not start work.");
     } else {
         let instructions = if name.is_empty() {
@@ -233,7 +246,7 @@ fn expand(
         };
         let _ = write!(prompt, "{PRINCIPLES}\n\n{routing}\n\n{instructions}");
     }
-    if task.is_empty() || name == "help" {
+    if needs_task || name == "help" {
         prompt.push_str("\nAvailable DROSTJE commands:");
         for command in COMMANDS.commands() {
             let _ = write!(prompt, "\n/{} — {}", command.name, command.description);
@@ -246,13 +259,18 @@ fn expand(
 
 #[cfg(test)]
 fn evaluation_prompt(text: &str) -> String {
-    let selected =
+    let selected @ ((name, _, _), _) =
         skill(&CommandCatalog::Ready(Vec::new()), text).expect("Cootje evaluation draft");
     let preferences = Preferences {
         delegation: Delegation::Solo,
         ..Preferences::default()
     };
-    expand("omp", text, selected, &preferences.routing("omp", None))
+    expand(
+        "omp",
+        text,
+        selected,
+        &preferences.routing("omp", None, name == "setup"),
+    )
 }
 
 #[cfg(test)]
@@ -301,6 +319,27 @@ mod tests {
     }
 
     #[test]
+    fn pstack_setup_starts_the_wizard_without_requiring_a_task() {
+        let setup = COMMANDS.invoked("/cootje-mode:setup").unwrap();
+        assert_eq!(setup.argument_hint, None);
+        for draft in [
+            "/cootje-mode:setup",
+            "/cootje-mode:setup  \n",
+            "/cootje-mode:setup Claude only",
+        ] {
+            let prompt = evaluation_prompt(draft);
+            let (instructions, original) = split_prompt(&prompt).unwrap();
+            assert_eq!(original, draft);
+            assert!(instructions.contains("show_artifact"));
+            assert!(instructions.contains("placement=\"composer\""));
+            assert!(!instructions.contains("No task supplied"));
+            assert!(!instructions.contains("Available DROSTJE commands:"));
+        }
+        let native = CommandCatalog::Ready(vec![setup.clone()]);
+        assert!(skill(&native, "/cootje-mode:setup").is_none());
+    }
+
+    #[test]
     fn pstack_composes_specialists_without_turning_direct_checks_into_broader_work() {
         let draft = "/cootje-mode Check recovery\n\nUser request (the leading workflow command is already resolved):\nkeep this verbatim";
         let automatic = evaluation_prompt(draft);
@@ -339,13 +378,20 @@ mod tests {
             ..Preferences::default()
         };
         for parent in harness::CONVERSATION_HARNESSES {
-            let route = preferences.routing(parent, None);
+            let route = preferences.routing(parent, None, false);
             assert!(route.contains(&format!("worker={parent}, reviewer=codex")));
             assert!(!route.contains("unsupported"));
         }
-        let unavailable = preferences.routing("omp", Some("Network is unavailable"));
+        let unavailable = preferences.routing("omp", Some("Network is unavailable"), false);
         assert!(unavailable.contains("Network is unavailable"));
         preferences.delegation = Delegation::Solo;
-        assert!(preferences.routing("omp", None).contains("Do not delegate"));
+        assert!(
+            preferences
+                .routing("omp", None, false)
+                .contains("Do not delegate")
+        );
+        let setup = preferences.routing("omp", None, true);
+        assert!(setup.contains("delegation=Solo"));
+        assert!(setup.contains("worker=omp, reviewer=codex"));
     }
 }

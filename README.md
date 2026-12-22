@@ -71,15 +71,17 @@ Terminaltabs blijven draaien als je van thread wisselt, maar beginnen na een app
 
 Open het commandopalet met `Cmd-Shift-P`, typ `cootje-setup` en druk op Return om direct naar **Settings → Cootje mode** te gaan.
 
+Typ `/cootje-mode:setup` zonder verdere opdracht om de agent een interactieve wizard in de composer te laten openen. Kies een profiel voor kwaliteit, balans of zuinig gebruik, pas per rol de agent, het model en het redeneerniveau aan en controleer het overzicht. Je kunt annuleren, de keuzes alleen in deze Conversation gebruiken of ze expliciet opslaan in de bestaande projectinstructies. De wizard verandert je Settings niet.
+
 Typ `/cootje-mode` en je opdracht in de composer, bijvoorbeeld `/cootje-mode Zoek uit waarom de export vastloopt. Wijzig nog niets.` DROSTJE. voegt voor die ene Turn een werkwijze toe aan je prompt. Deze eigen uitwerking van [pstack](https://github.com/cursor/plugins/tree/main/pstack) werkt met alle zes de agents, zonder extra installatie.
 
 Typ `/cootje-mode:` om een specifieke aanpak te kiezen. Met `/cootje-mode:how` volg je een codepad, met `/cootje-mode:arena` vergelijk je oplossingen voor dezelfde vraag, met `/cootje-mode:swarm` verdeel je onafhankelijk werk en met `/cootje-mode:interrogate` laat je wijzigingen beoordelen. Een gelijknamige opdracht die de agent zelf aanbiedt, krijgt voorrang.
 
-De gewone opdracht combineert de stappen die bij je vraag passen. Bij een bug laat je de agent bijvoorbeeld eerst het probleem aantonen en daarna dezelfde handeling opnieuw uitvoeren. Met `/cootje-mode:tdd` begin je bij een falende test. Met `/cootje-mode:interrogate` vraag je om bevindingen die de beoordelaar heeft aangetoond en de hoofdagent opnieuw heeft gecontroleerd. Zonder taak krijg je de lijst met opdrachten.
+De gewone opdracht combineert de stappen die bij je vraag passen. Bij een bug laat je de agent bijvoorbeeld eerst het probleem aantonen en daarna dezelfde handeling opnieuw uitvoeren. Met `/cootje-mode:tdd` begin je bij een falende test. Met `/cootje-mode:interrogate` vraag je om bevindingen die de beoordelaar heeft aangetoond en de hoofdagent opnieuw heeft gecontroleerd. Typ alleen `/cootje-mode` voor de lijst met opdrachten.
 
 - `/cootje-mode:verify Maak een herhaalbare controle voor het exporteren van een leeg rapport.` Laat de agent de echte toepassing bedienen en per functie vastleggen hoe je het resultaat controleert. Gebruik `:maintain-verification` om die controles te vergelijken met de huidige code en toepassing.
 - `/cootje-mode:formal Onderzoek of een late bevestiging na een herstart tot een dubbele verzending kan leiden.` Laat de agent één eigenschap controleren, ook op een opzettelijk foutieve variant. Met `:maintain-formal` laat je het model of bewijs opnieuw toetsen na een wijziging. Met `:statechart` bekijk je de toestanden of bewijsstappen. Een begrensde controle geldt alleen binnen de onderzochte grenzen.
-- Met `:eval` vergelijk je agentgedrag op dezelfde opdrachten. Met `:help` zoek je een passende aanpak en met `:setup` kies je per rol een model en redeneerniveau uit de beschikbare opties. Alleen op verzoek legt de agent die keuzes vast in de bestaande projectinstructies.
+- Met `:eval` vergelijk je agentgedrag op dezelfde opdrachten. Met `:help` zoek je een passende aanpak.
 
 Gebruik ook voor de verkorte voorbeelden het voorvoegsel `/cootje-mode`. De agent meldt welke controles zijn uitgevoerd en welke niet lukten. DROSTJE. installeert geen verificatiegereedschap en een opdracht op zich garandeert geen bewijs.
 
