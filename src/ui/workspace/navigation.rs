@@ -1,18 +1,12 @@
 use super::*;
 
-pub(super) fn first_thread_row(rows: &[Row]) -> Option<Row> {
-    rows.iter()
-        .copied()
-        .find(|row| matches!(row, Row::Thread(_)))
-        .or_else(|| rows.first().copied())
-}
-
 impl Workspace {
     pub(super) fn prepare_projects_cursor(&mut self, cx: &mut Context<Self>) {
         let query = self.thread_search.read(cx).value();
-        let (rows, selected) = {
+        let (rows, selected, first_match) = {
             let state = self.state.read(cx);
-            let rows = projects::rows(state, &query);
+            let outline = projects::outline(state, state.active_space, &query);
+            let rows = outline.rows;
             let selected = state
                 .selected_thread
                 .map(Row::Thread)
@@ -23,11 +17,11 @@ impl Workspace {
                         .map(Row::Project)
                         .filter(|row| rows.contains(row))
                 });
-            (rows, selected)
+            (rows, selected, outline.first_match)
         };
         let target = selected
             .or_else(|| self.cursor.filter(|row| rows.contains(row)))
-            .or_else(|| first_thread_row(&rows));
+            .or(first_match);
         self.cursor = target;
         if let Some(index) = rows.iter().position(|row| Some(*row) == target) {
             self.projects.read(cx).scroll.scroll_to_item(index);
@@ -158,9 +152,11 @@ impl Workspace {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         let query = self.thread_search.read(cx).value();
-        let rows = projects::rows(self.state.read(cx), &query);
+        let state = self.state.read(cx);
+        let outline = projects::outline(state, state.active_space, &query);
+        let rows = outline.rows;
         if !clear || !self.cursor.is_some_and(|cursor| rows.contains(&cursor)) {
-            self.cursor = first_thread_row(&rows);
+            self.cursor = outline.first_match;
         }
         if let Some(index) = rows.iter().position(|row| Some(*row) == self.cursor) {
             self.projects.read(cx).scroll.scroll_to_item(index);
@@ -170,17 +166,50 @@ impl Workspace {
         self.projects.update(cx, |_, cx| cx.notify());
     }
     pub(super) fn fold(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
         let id = match self.cursor {
             Some(Row::Project(id)) => Some(id),
-            Some(Row::Thread(id)) => self
-                .state
-                .read(cx)
-                .snapshot
-                .threads
-                .iter()
-                .find(|t| t.id == id)
-                .map(|t| t.project_id),
-            None => self.state.read(cx).selected_project,
+            Some(Row::Thread(id)) => {
+                let Some(thread) = state.snapshot.threads.iter().find(|t| t.id == id) else {
+                    return;
+                };
+                let query = self.thread_search.read(cx).value();
+                let outline = projects::outline(state, state.active_space, &query);
+                let target = if let Some(link) = &thread.subagent
+                    && outline.groups.contains_key(&link.parent)
+                {
+                    if !collapsed {
+                        return;
+                    }
+                    Some(Row::Thread(link.parent))
+                } else if let Some(first) = outline.groups.get(&id).and_then(|group| group.first()) {
+                    let folded = state.collapsed_thread_groups.contains(&id);
+                    if query.trim().is_empty() && folded != collapsed {
+                        self.state.update(cx, |state, cx| {
+                            state.set_thread_group_collapsed(id, collapsed);
+                            cx.emit(PresentationChange::Projects);
+                        });
+                        return;
+                    }
+                    Some(if collapsed {
+                        Row::Project(thread.project_id)
+                    } else {
+                        Row::Thread(first.id)
+                    })
+                } else {
+                    None
+                };
+                if let Some(target) = target {
+                    self.cursor = Some(target);
+                    if let Some(ix) = outline.rows.iter().position(|row| *row == target) {
+                        self.projects.read(cx).scroll.scroll_to_item(ix);
+                    }
+                    self.projects.update(cx, |_, cx| cx.notify());
+                    return;
+                }
+                Some(thread.project_id)
+            }
+            None => state.selected_project,
         };
         if let Some(id) = id {
             self.state.update(cx, |state, cx| {

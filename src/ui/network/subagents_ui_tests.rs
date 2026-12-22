@@ -267,10 +267,6 @@ fn subagents_render_every_state_and_enter_opens_the_selected_child(cx: &mut Test
             f.state.read(cx).subagent_start_reason(f.parent),
         )
     });
-    assert!(
-        shown.is_some(),
-        "an unjoined parent's empty list names why nothing can start"
-    );
     assert_eq!(shown, expected);
     assert_eq!(
         reason(cx, &f, Command::OpenSubagent).as_deref(),
@@ -387,6 +383,89 @@ fn subagents_render_every_state_and_enter_opens_the_selected_child(cx: &mut Test
     })
     .unwrap();
     assert_eq!(reason(cx, &f, Command::OpenParent), None);
+}
+
+#[gpui_kit::test]
+fn a_subagent_shows_only_its_private_exchange_and_can_open_the_parent(cx: &mut TestAppContext) {
+    let f = open(cx);
+    let child = spawn(cx, &f, "Inspect notes", Child::Running);
+    let sibling = spawn(cx, &f, "Review notes", Child::Running);
+    f.state.update(cx, |state, cx| {
+        state.select_thread(child);
+        cx.emit(PresentationChange::Selection);
+        cx.notify();
+    });
+    frames(cx, &f);
+    focus_thread(cx, &f);
+    palette(
+        cx,
+        &f,
+        "s h o w space g r o u p space m e s s a g e s enter",
+    );
+    let panel = cx.read(|cx| f.workspace.read(cx).network_sidebar(child, cx).unwrap());
+    cx.update_window(f.window, |_, window, cx| {
+        let state = f.state.read(cx);
+        assert!(!state.network_joined(child));
+        assert!(!state.network_joined(f.parent));
+        let space = state.active_space;
+        let message = |recipient, group| crate::network::NetworkMessage {
+            id: Uuid::new_v4(),
+            space,
+            group,
+            sender: f.parent,
+            sender_name: "Release notes".into(),
+            body: "Inspect this change".into(),
+            broadcast: false,
+            created_at: crate::platform::now(),
+            deliveries: vec![crate::network::Delivery {
+                recipient,
+                recipient_name: recipient.to_string(),
+                state: crate::network::DeliveryState::Queued,
+                attempt: None,
+            }],
+            priority: crate::network::Priority::Normal,
+            reply_to: None,
+            exchange: None,
+            expect_reply: false,
+            report: None,
+        };
+        let direct = message(child, Some(f.parent));
+        let direct_id = direct.id;
+        f.state.update(cx, |state, _| {
+            state.network.snapshot = std::sync::Arc::new(crate::network::NetworkSnapshot {
+                messages: vec![
+                    direct,
+                    message(sibling, Some(f.parent)),
+                    message(Uuid::new_v4(), None),
+                ],
+                ..Default::default()
+            });
+            state.network.revision += 1;
+        });
+        for view in [
+            View::Subagents,
+            View::Members,
+            View::Messages,
+            View::GroupMessages,
+        ] {
+            panel.update(cx, |panel, cx| panel.show_view(view, window, cx));
+            window.render_frame(cx);
+            assert!(window.find("open-group-parent").visible());
+            assert!(window.try_find("toggle-space-network").is_none());
+            let rows = &panel.read(cx).list.read(cx).delegate().rows;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id(), direct_id);
+        }
+        window.press("enter", cx);
+        assert!(panel.read(cx).inspection_focus.is_focused(window));
+        window.press("escape", cx);
+    })
+    .unwrap();
+    palette(cx, &f, "o p e n space p a r e n t enter");
+    assert_eq!(
+        cx.read(|cx| f.state.read(cx).selected_thread),
+        Some(f.parent)
+    );
 }
 
 #[gpui_kit::test]

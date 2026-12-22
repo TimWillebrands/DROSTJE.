@@ -1,3 +1,10 @@
+fn child_of(parent: &Peer) -> Peer {
+    Peer {
+        parent: Some(parent.thread),
+        ..peer(parent.space, "Child")
+    }
+}
+
 fn completed() -> SubagentReport {
     SubagentReport {
         turn: Uuid::new_v4(),
@@ -27,9 +34,13 @@ fn a_report_is_queued_for_the_parent_and_claimed_like_a_normal_message() {
     smol::block_on(async {
         let fixture = Fixture::new();
         let mut parent = peer(Uuid::new_v4(), "Parent");
-        let child = peer(parent.space, "Child");
+        let child = child_of(&parent);
         parent.status = "Working".into();
-        fixture.join(&[parent.clone(), child.clone()]).await;
+        fixture
+            .network
+            .sync(vec![parent.clone(), child.clone()])
+            .await
+            .unwrap();
         let report = SubagentReport {
             turn: Uuid::new_v4(),
             outcome: subagents::SubagentReportOutcome::Failed {
@@ -48,6 +59,8 @@ fn a_report_is_queued_for_the_parent_and_claimed_like_a_normal_message() {
         let saved = fixture.saved().await;
         let message = saved_report(&saved, id);
         assert_eq!(message.sender, child.thread);
+        assert_eq!(message.group, Some(parent.thread));
+        assert!(saved.members.is_empty());
         assert_eq!(message.body, "Tests fail in crates/store.");
         assert_eq!(message.priority, Priority::Normal);
         assert_eq!(message.report.as_ref(), Some(&report));
@@ -92,82 +105,132 @@ fn a_report_is_queued_for_the_parent_and_claimed_like_a_normal_message() {
 }
 
 #[test]
-fn hold_keeps_a_report_in_the_inbox_and_refuse_marks_it_refused() {
+fn space_inbound_and_leave_do_not_interrupt_private_reports() {
     smol::block_on(async {
         let fixture = Fixture::new();
         let parent = peer(Uuid::new_v4(), "Parent");
-        let child = peer(parent.space, "Child");
-        fixture.join(&[parent.clone(), child.clone()]).await;
+        let child = child_of(&parent);
+        let network = &fixture.network;
+        network
+            .sync(vec![parent.clone(), child.clone()])
+            .await
+            .unwrap();
+        network.set_joined(parent.thread, true).await.unwrap();
         set_inbound(&fixture, &parent, InboundPolicy::Hold).await;
-        let held = fixture
-            .network
+        let id = network
             .report(child.thread, parent.thread, completed(), "Done".into())
             .await
             .unwrap();
-        assert!(
-            fixture
-                .network
-                .claim(token(&parent))
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            saved_report(&fixture.saved().await, held).deliveries[0].state,
-            DeliveryState::Queued
-        );
-        let inbox = fixture
-            .network
-            .call(token(&parent), Action::Inbox)
-            .await
-            .unwrap();
-        assert_eq!(inbox["messages"][0]["id"], json!(held));
-        assert_eq!(
-            inbox["messages"][0]["report"]["outcome"]["status"],
-            "completed"
-        );
-        assert_eq!(
-            saved_report(&fixture.saved().await, held).deliveries[0].state,
-            DeliveryState::Read
-        );
         set_inbound(&fixture, &parent, InboundPolicy::Refuse).await;
-        let refused = fixture
-            .network
-            .report(
-                child.thread,
-                parent.thread,
-                completed(),
-                "Done again".into(),
-            )
+        network.set_joined(parent.thread, false).await.unwrap();
+        let batch = network.claim(token(&parent)).await.unwrap().unwrap();
+        assert_eq!(batch.messages[0].id, id);
+        network
+            .finish(batch.attempt, DeliveryOutcome::Delivered)
             .await
             .unwrap();
-        assert!(matches!(
-            saved_report(&fixture.saved().await, refused).deliveries[0].state,
-            DeliveryState::Refused { .. }
-        ));
-        set_inbound(&fixture, &parent, InboundPolicy::Accept).await;
-        assert!(
-            fixture
-                .network
-                .claim(token(&parent))
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(fixture.saved().await.members.is_empty());
     });
 }
 
 #[test]
-fn reports_need_both_threads_joined_in_one_space_but_no_live_child_token() {
+fn private_followups_and_replies_cannot_cross_groups_or_reach_space_peers() {
     smol::block_on(async {
         let fixture = Fixture::new();
         let parent = peer(Uuid::new_v4(), "Parent");
-        let mut child = peer(parent.space, "Child");
+        let child = child_of(&parent);
+        let sibling = child_of(&parent);
+        let outsider = peer(parent.space, "Other head");
+        let network = &fixture.network;
+        network
+            .sync(vec![
+                parent.clone(),
+                child.clone(),
+                sibling.clone(),
+                outsider.clone(),
+            ])
+            .await
+            .unwrap();
+        assert!(network.set_joined(child.thread, true).await.is_err());
+        let id = fixture.send(&parent, &child, "follow up").await;
+        let incoming = network.call(token(&child), Action::Inbox).await.unwrap();
+        assert_eq!(incoming["messages"][0]["id"], json!(id));
+        let reply = network
+            .call(
+                token(&child),
+                Action::Reply {
+                    message: id,
+                    body: "yes".into(),
+                    priority: Priority::Normal,
+                },
+            )
+            .await
+            .unwrap();
+        let result = network
+            .call(
+                token(&parent),
+                Action::Wait {
+                    event: format!("reply:{id}"),
+                    timeout_ms: 1000,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["messages"][0]["id"], reply["message"]["id"]);
+        assert_eq!(result["messages"][0]["group"], json!(parent.thread));
+        network.set_joined(parent.thread, true).await.unwrap();
+        network.set_joined(outsider.thread, true).await.unwrap();
+        assert!(network.call(token(&child), Action::Members).await.is_err());
+        for (from, to) in [(&child, &outsider), (&outsider, &child), (&child, &sibling)] {
+            assert!(
+                network
+                    .call(
+                        token(from),
+                        Action::Send {
+                            recipient: to.thread,
+                            body: "no".into(),
+                            priority: Priority::Normal
+                        }
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        let broadcast = network
+            .call(
+                token(&outsider),
+                Action::Broadcast {
+                    body: "heads".into(),
+                    priority: Priority::Normal,
+                },
+            )
+            .await
+            .unwrap();
+        let deliveries = broadcast["message"]["deliveries"].as_array().unwrap();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0]["recipient"], json!(parent.thread));
+        let history = network
+            .call(
+                token(&sibling),
+                Action::History {
+                    message: None,
+                    query: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(history["messages"], json!([]));
+    });
+}
+
+#[test]
+fn reports_need_a_direct_parent_in_one_space_but_no_live_child_token() {
+    smol::block_on(async {
+        let fixture = Fixture::new();
+        let parent = peer(Uuid::new_v4(), "Parent");
+        let mut child = child_of(&parent);
         let outsider = peer(Uuid::new_v4(), "Outsider");
         let unjoined = peer(parent.space, "Unjoined");
-        fixture
-            .join(&[parent.clone(), child.clone(), outsider.clone()])
-            .await;
         fixture
             .network
             .sync(vec![
@@ -178,7 +241,6 @@ fn reports_need_both_threads_joined_in_one_space_but_no_live_child_token() {
             ])
             .await
             .unwrap();
-        let before = fixture.saved().await;
         for (from, to) in [
             (unjoined.thread, parent.thread),
             (child.thread, unjoined.thread),
@@ -202,7 +264,15 @@ fn reports_need_both_threads_joined_in_one_space_but_no_live_child_token() {
                 .await
                 .is_err()
         );
-        assert_eq!(fixture.saved().await, before);
+        assert!(
+            !fixture
+                .store
+                .snapshot()
+                .await
+                .unwrap()
+                .settings
+                .contains_key(SETTING)
+        );
         child.token = None;
         fixture
             .network
@@ -222,12 +292,45 @@ fn reports_need_both_threads_joined_in_one_space_but_no_live_child_token() {
 }
 
 #[test]
+fn former_child_memberships_become_private_without_dropping_followups() {
+    smol::block_on(async {
+        let fixture = Fixture::new();
+        let parent = peer(Uuid::new_v4(), "Parent");
+        let mut child = peer(parent.space, "Former member");
+        fixture.join(&[parent.clone(), child.clone()]).await;
+        let id = fixture.send(&parent, &child, "Continue").await;
+        child.parent = Some(parent.thread);
+        fixture
+            .network
+            .sync(vec![parent.clone(), child.clone()])
+            .await
+            .unwrap();
+        let saved = fixture.saved().await;
+        assert_eq!(saved.members.len(), 1);
+        assert_eq!(saved.members[0].thread, parent.thread);
+        assert_eq!(saved_report(&saved, id).group, Some(parent.thread));
+        let batch = fixture.network.claim(token(&child)).await.unwrap().unwrap();
+        assert_eq!(batch.messages[0].id, id);
+        assert!(
+            fixture
+                .network
+                .call(token(&child), Action::Members)
+                .await
+                .is_err()
+        );
+    });
+}
+#[test]
 fn a_report_in_flight_at_restart_becomes_unknown_and_is_never_redelivered() {
     smol::block_on(async {
         let fixture = Fixture::new();
         let mut parent = peer(Uuid::new_v4(), "Parent");
-        let child = peer(parent.space, "Child");
-        fixture.join(&[parent.clone(), child.clone()]).await;
+        let child = child_of(&parent);
+        fixture
+            .network
+            .sync(vec![parent.clone(), child.clone()])
+            .await
+            .unwrap();
         let report = completed();
         let id = fixture
             .network
@@ -336,9 +439,13 @@ fn agent_network_actions_cannot_carry_a_report() {
 fn a_report_with_an_overlong_reason_is_delivered_with_the_reason_cut_on_a_char_boundary() {
     smol::block_on(async {
         let fixture = Fixture::new();
-        let child = peer(Uuid::new_v4(), "Child");
-        let parent = peer(child.space, "Parent");
-        fixture.join(&[child.clone(), parent.clone()]).await;
+        let parent = peer(Uuid::new_v4(), "Parent");
+        let child = child_of(&parent);
+        fixture
+            .network
+            .sync(vec![parent.clone(), child.clone()])
+            .await
+            .unwrap();
         let reason = "界".repeat(MAX_CONTEXT_BYTES);
         for outcome in [
             subagents::SubagentReportOutcome::Failed {

@@ -30,6 +30,7 @@ use gpui_kit::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum View {
     Subagents,
+    GroupMessages,
     Members,
     Messages,
 }
@@ -229,6 +230,7 @@ fn delivery_summary(message: &NetworkMessage) -> String {
 
 pub(super) struct NetworkPanel {
     id: ThreadId,
+    parent: Option<ThreadId>,
     state: Entity<AppState>,
     owner: WeakEntity<Workspace>,
     view: View,
@@ -249,6 +251,14 @@ impl NetworkPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let parent = state
+            .read(cx)
+            .snapshot
+            .threads
+            .iter()
+            .find(|thread| thread.id == id)
+            .and_then(|thread| thread.subagent.as_ref())
+            .map(|link| link.parent);
         let list = cx.new(|cx| {
             ListState::new(
                 NetworkList {
@@ -288,6 +298,7 @@ impl NetworkPanel {
                         | PresentationChange::Projects => return,
                     };
                     let ours = thread == id
+                        || Some(thread) == parent
                         || state.read(cx).snapshot.threads.iter().any(|candidate| {
                             candidate.id == thread
                                 && candidate
@@ -314,9 +325,14 @@ impl NetworkPanel {
         ];
         let mut panel = Self {
             id,
+            parent,
             state,
             owner,
-            view: View::Subagents,
+            view: if parent.is_some() {
+                View::GroupMessages
+            } else {
+                View::Subagents
+            },
             focus: cx.focus_handle(),
             revision: None,
             list,
@@ -333,7 +349,11 @@ impl NetworkPanel {
         self.focus_handle(cx).focus(window, cx);
     }
     pub(super) fn show_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
-        self.view = view;
+        self.view = if self.parent.is_some() {
+            View::GroupMessages
+        } else {
+            view
+        };
         self.revision = None;
         self.inspection_scroll.set_offset(point(px(0.), px(0.)));
         self.sync(window, cx);
@@ -341,6 +361,9 @@ impl NetworkPanel {
         cx.notify();
     }
     pub(super) fn follow_subagents(&mut self, cx: &mut Context<Self>) {
+        if self.parent.is_some() {
+            return;
+        }
         self.view = View::Subagents;
         self.revision = None;
         self.inspection_scroll.set_offset(point(px(0.), px(0.)));
@@ -438,13 +461,21 @@ impl NetworkPanel {
                 .cloned()
                 .map(Row::Member)
                 .collect(),
-            View::Messages => state
+            View::Messages | View::GroupMessages => state
                 .network
                 .snapshot
                 .messages
                 .iter()
                 .rev()
-                .filter(|message| Some(message.space) == space)
+                .filter(|message| {
+                    if self.view == View::Messages {
+                        message.group.is_none() && Some(message.space) == space
+                    } else {
+                        message.group == Some(self.parent.unwrap_or(self.id))
+                            && (message.sender == self.id
+                                || message.deliveries.iter().any(|d| d.recipient == self.id))
+                    }
+                })
                 .cloned()
                 .map(Row::Message)
                 .collect(),
@@ -453,6 +484,7 @@ impl NetworkPanel {
         let empty = match self.view {
             View::Members | View::Subagents => "No agents have joined this Space network",
             View::Messages => "Direct messages and broadcasts will appear here",
+            View::GroupMessages => "Private messages and Subagent reports will appear here",
         };
         self.list.update(cx, |list, cx| {
             let selected = list
@@ -514,7 +546,7 @@ impl Focusable for NetworkPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.view {
             View::Subagents => self.subagents.focus_handle(cx),
-            View::Members | View::Messages => self.list.focus_handle(cx),
+            View::Members | View::Messages | View::GroupMessages => self.list.focus_handle(cx),
         }
     }
 }
@@ -588,12 +620,8 @@ impl NetworkPanel {
             )
             .into_any_element()
     }
-}
 
-impl Render for NetworkPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.schedule_tick(cx);
-        let state = self.state.read(cx);
+    fn space_header(&self, state: &AppState, cx: &App) -> AnyElement {
         let joined = state.network_joined(self.id);
         let pending = state.network.pending.contains(&self.id);
         let space = state.thread_space(self.id);
@@ -605,7 +633,7 @@ impl Render for NetworkPanel {
             .snapshot
             .messages
             .iter()
-            .filter(|message| Some(message.space) == space)
+            .filter(|message| message.group.is_none() && Some(message.space) == space)
             .flat_map(|message| &message.deliveries)
             .filter(|delivery| {
                 delivery.recipient == self.id && matches!(&delivery.state, DeliveryState::Queued)
@@ -615,7 +643,7 @@ impl Render for NetworkPanel {
         let delivery_reason = joined
             .then(|| state.network_delivery_reason(self.id))
             .flatten();
-        let header = v_flex().flex_shrink_0().p_2().gap_2()
+        v_flex().flex_shrink_0().p_2().gap_2()
             .child(h_flex().min_w_0().gap_2()
                 .child(div().flex_1().min_w_0().text_ellipsis().child(Label::new(format!("Space network · {name}")).text_sm()))
                 .when(joined && !delivery_enabled, |header| {
@@ -638,35 +666,117 @@ impl Render for NetworkPanel {
                 .text_xs().text_color(cx.theme().muted_foreground))
             .child(Label::new("Delivered is not read. Failed / Unknown are not retried.")
                 .text_xs().text_color(cx.theme().muted_foreground))
-            .when_some(state.network.error.clone(), |header, error| header.child(Alert::error("network-error", error).small()));
-        let selected_view = match self.view {
-            View::Subagents => 0,
-            View::Members => 1,
-            View::Messages => 2,
-        };
+             .when_some(state.network.error.clone(), |header, error| header.child(Alert::error("network-error", error).small()))
+             .into_any_element()
+    }
+
+    fn tabs(
+        &self,
+        id: &'static str,
+        second: bool,
+        choices: [(&'static str, Command); 2],
+    ) -> TabBar {
         let owner = self.owner.clone();
         let thread = self.id;
-        let tabs = TabBar::new("agent-network-views")
+        TabBar::new(id)
             .segmented()
-            .selected_index(selected_view)
-            .children([
-                Tab::new().label("Subagents"),
-                Tab::new().label("Members"),
-                Tab::new().label("Messages"),
-            ])
+            .selected_index(usize::from(second))
+            .children(choices.map(|(label, _)| Tab::new().label(label)))
             .on_click(move |ix, window, cx| {
-                let command = match ix {
-                    0 => Command::ShowSubagents,
-                    1 => Command::ShowNetworkMembers,
-                    _ => Command::ShowNetworkMessages,
-                };
                 let _ = owner.update(cx, |workspace, cx| {
                     workspace
                         .state
                         .update(cx, |state, _| state.select_thread(thread));
-                    workspace.execute(command, window, cx);
+                    workspace.execute(choices[*ix].1, window, cx);
                 });
+            })
+    }
+
+    fn header(&self, state: &AppState, cx: &App) -> AnyElement {
+        if let Some(parent) = self.parent {
+            let title = state
+                .snapshot
+                .threads
+                .iter()
+                .find(|thread| thread.id == parent)
+                .map(|thread| thread.title.clone());
+            let status = state.open_parent_reason(self.id).unwrap_or_else(|| {
+                if state.active_threads.contains(&parent) {
+                    "Parent working".into()
+                } else if state.conversations.contains_key(&parent) {
+                    "Parent not running a turn".into()
+                } else {
+                    "Parent offline".into()
+                }
             });
+            return v_flex()
+                .flex_shrink_0()
+                .p_2()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().text_ellipsis().children(title))
+                        .child(
+                            button("open-group-parent", Command::OpenParent, &self.owner, state)
+                                .label("Open parent")
+                                .debug_selector(|| "open-group-parent".into()),
+                        ),
+                )
+                .child(
+                    Label::new(status)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(Label::new("Private messages and reports with the parent").text_sm())
+                .into_any_element();
+        }
+        let space = matches!(self.view, View::Members | View::Messages);
+        v_flex()
+             .flex_shrink_0()
+             .child(self.tabs(
+                 "agent-scopes",
+                 space,
+                 [
+                     ("Thread group", Command::ShowSubagents),
+                     ("Space network", Command::ShowNetworkMembers),
+                 ],
+             ))
+             .when(space, |header| header.child(self.space_header(state, cx)))
+             .when(!space, |header| {
+                 header.child(
+                     div().p_2().child(
+                        Label::new("This Conversation can exchange private messages and reports with each Subagent without joining the Space network.")
+                             .text_xs()
+                             .text_color(cx.theme().muted_foreground),
+                     ),
+                 )
+             })
+             .child(self.tabs(
+                 "agent-network-views",
+                 matches!(self.view, View::Messages | View::GroupMessages),
+                 if space {
+                     [
+                         ("Members", Command::ShowNetworkMembers),
+                         ("Messages", Command::ShowNetworkMessages),
+                     ]
+                 } else {
+                     [
+                         ("Subagents", Command::ShowSubagents),
+                         ("Messages", Command::ShowGroupMessages),
+                     ]
+                 },
+             ))
+             .into_any_element()
+    }
+}
+
+impl Render for NetworkPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.schedule_tick(cx);
+        let state = self.state.read(cx);
+        let header = self.header(state, cx);
         let content = if self.view == View::Subagents {
             self.render_subagents(cx)
         } else {
@@ -777,23 +887,37 @@ impl Render for NetworkPanel {
                 }
             }))
             .child(header)
-            .child(tabs)
+            .when(
+                matches!(self.view, View::Subagents | View::GroupMessages),
+                |panel| {
+                    panel.when_some(state.network.snapshot.error.as_ref(), |panel, error| {
+                        panel.child(Alert::error("group-delivery-error", error.clone()).small())
+                    })
+                },
+            )
             .child(content)
     }
 }
 
-fn queued_reason(priority: Priority, recipient: ThreadId, state: &AppState) -> String {
-    if let Some(reason) = state.network_delivery_reason(recipient) {
-        return reason;
-    }
-    if state
-        .network
-        .snapshot
-        .members
-        .iter()
-        .any(|member| member.thread == recipient && member.inbound == InboundPolicy::Hold)
-    {
-        return "Recipient holds incoming messages; inbox can retrieve them".into();
+fn queued_reason(
+    priority: Priority,
+    recipient: ThreadId,
+    group: Option<ThreadId>,
+    state: &AppState,
+) -> String {
+    if group.is_none() {
+        if let Some(reason) = state.network_delivery_reason(recipient) {
+            return reason;
+        }
+        if state
+            .network
+            .snapshot
+            .members
+            .iter()
+            .any(|member| member.thread == recipient && member.inbound == InboundPolicy::Hold)
+        {
+            return "Recipient holds incoming messages; inbox can retrieve them".into();
+        }
     }
     match priority {
         Priority::Fyi => "Waiting in the inbox; this message will not wake the recipient".into(),
@@ -874,7 +998,7 @@ fn detail_view(
             .children(message.deliveries.into_iter().map(|delivery| {
                 let detail = match &delivery.state {
                     DeliveryState::Queued => {
-                        queued_reason(message.priority, delivery.recipient, state)
+                        queued_reason(message.priority, delivery.recipient, message.group, state)
                     }
                     DeliveryState::Delivering => "Awaiting native runtime acceptance".to_owned(),
                     DeliveryState::Delivered => {

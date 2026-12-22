@@ -74,6 +74,8 @@ fn coordination_states_render_and_messages_remain_keyboard_accessible(cx: &mut T
     let peer = |id, title: &str| Peer {
         thread: id,
         space,
+        parent: None,
+        group_enabled: true,
         title: title.into(),
         project: "Coordination QA".into(),
         worktree: directory.join("repo").to_string_lossy().into_owned(),
@@ -87,12 +89,39 @@ fn coordination_states_render_and_messages_remain_keyboard_accessible(cx: &mut T
     };
     let a = peer(a, "Author");
     let b = peer(b, "Reviewer");
+    let child = Peer {
+        parent: Some(a.thread),
+        ..peer(Uuid::new_v4(), "Author's Subagent")
+    };
+    let other = Peer {
+        parent: Some(b.thread),
+        ..peer(Uuid::new_v4(), "Reviewer's Subagent")
+    };
     let mailbox_store = Store::open(directory.join("mailbox")).unwrap();
     let (mailbox, updates) = Network::start(mailbox_store, None).unwrap();
     let call =
         |peer: &Peer, action| smol::block_on(mailbox.call(peer.token.unwrap(), action)).unwrap();
     smol::block_on(async {
-        mailbox.sync(vec![a.clone(), b.clone()]).await.unwrap();
+        mailbox
+            .sync(vec![a.clone(), b.clone(), child.clone(), other.clone()])
+            .await
+            .unwrap();
+    });
+    let private = |sender: &Peer, recipient| {
+        let response = call(
+            sender,
+            Action::Send {
+                recipient,
+                body: "Private update".into(),
+                priority: Priority::Normal,
+            },
+        );
+        serde_json::from_value::<Uuid>(response["message"]["id"].clone()).unwrap()
+    };
+    let private_id = private(&child, a.thread);
+    private(&other, b.thread);
+    let unjoined = updates.try_recv().unwrap();
+    smol::block_on(async {
         mailbox.set_joined(a.thread, true).await.unwrap();
         mailbox.set_joined(b.thread, true).await.unwrap();
     });
@@ -144,7 +173,12 @@ fn coordination_states_render_and_messages_remain_keyboard_accessible(cx: &mut T
     );
     let refusing = updates.try_recv().unwrap();
     cx.run_until_parked();
-    let states = [Arc::new(NetworkSnapshot::default()), holding, refusing];
+    let states = [
+        Arc::new(NetworkSnapshot::default()),
+        unjoined,
+        holding,
+        refusing,
+    ];
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         for snapshot in &states {
             cx.update_window(window.into(), |_, window, cx| {
@@ -173,15 +207,42 @@ fn coordination_states_render_and_messages_remain_keyboard_accessible(cx: &mut T
                     state.network.pending.clear();
                     state.network.error = None;
                 });
+                panel.update(cx, |panel, cx| {
+                    panel.show_view(View::GroupMessages, window, cx)
+                });
+                window.render_frame(cx);
+                assert!(window.try_find("toggle-space-network").is_none());
+                let private_rows = &panel.read(cx).list.read(cx).delegate().rows;
+                if snapshot.messages.is_empty() {
+                    assert!(private_rows.is_empty());
+                } else {
+                    assert_eq!(private_rows.len(), 1);
+                    assert_eq!(private_rows[0].id(), private_id);
+                    window.press("enter", cx);
+                    assert!(panel.read(cx).inspection_focus.is_focused(window));
+                    window.press("escape", cx);
+                }
                 panel.update(cx, |panel, cx| panel.show_view(View::Messages, window, cx));
                 window.render_frame(cx);
-                if !snapshot.messages.is_empty() {
+                let public_rows = &panel.read(cx).list.read(cx).delegate().rows;
+                let count = public_rows.len();
+                assert!(
+                    public_rows.iter().map(super::Row::id).eq(snapshot
+                        .messages
+                        .iter()
+                        .rev()
+                        .filter(|message| message.group.is_none())
+                        .map(|message| message.id))
+                );
+                if count == 0 {
+                    assert!(window.try_find("network-selection-detail").is_none());
+                } else {
                     window.press("enter", cx);
                     assert!(panel.read(cx).inspection_focus.is_focused(window));
                     window.press("j", cx);
                     window.press("escape", cx);
                     assert!(panel.read(cx).focus_handle(cx).is_focused(window));
-                    for _ in 0..snapshot.messages.len() {
+                    for _ in 0..count {
                         window.press("j", cx);
                         window.render_frame(cx);
                         assert!(window.find("network-selection-detail").visible());

@@ -58,7 +58,6 @@ use gpui_kit::{
     *,
 };
 use layout::*;
-use navigation::*;
 use panel::*;
 use projects::Row;
 use rename::*;
@@ -427,12 +426,12 @@ impl Workspace {
             |workspace, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let query = workspace.thread_search.read(cx).value();
-                    let rows = projects::rows(workspace.state.read(cx), &query);
-                    if !workspace
-                        .cursor
-                        .is_some_and(|cursor| rows.contains(&cursor))
+                    let state = workspace.state.read(cx);
+                    let outline = projects::outline(state, state.active_space, &query);
+                    if !query.trim().is_empty()
+                        || !workspace.cursor.is_some_and(|cursor| outline.rows.contains(&cursor))
                     {
-                        workspace.cursor = first_thread_row(&rows);
+                        workspace.cursor = outline.first_match;
                     }
                     workspace.projects.update(cx, |_, cx| cx.notify());
                 }

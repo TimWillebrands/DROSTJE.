@@ -39,6 +39,8 @@ pub struct Network {
 #[derive(Clone, Debug)]
 pub struct Peer {
     pub thread: Uuid,
+    pub parent: Option<Uuid>,
+    pub group_enabled: bool,
     pub space: Uuid,
     pub title: String,
     pub project: String,
@@ -88,6 +90,8 @@ pub struct Member {
 #[serde(deny_unknown_fields)]
 pub struct NetworkMessage {
     pub id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Uuid>,
     pub space: Uuid,
     pub sender: Uuid,
     pub sender_name: String,
@@ -483,26 +487,46 @@ impl Actor {
             }
         };
         let membership_changed = self.snapshot.members.iter().any(|member| {
-            contexts
-                .get(&member.thread)
-                .is_none_or(|peer| !peer.eligible || peer.dormant || peer.space != member.space)
+            contexts.get(&member.thread).is_none_or(|peer| {
+                peer.parent.is_some()
+                    || !peer.eligible
+                    || peer.dormant
+                    || peer.space != member.space
+            })
         });
-        let revoked_attempt = self
-            .snapshot
-            .messages
-            .iter()
-            .flat_map(|message| &message.deliveries)
-            .any(|delivery| {
-                delivery.state == DeliveryState::Delivering
-                    && contexts.get(&delivery.recipient).is_none_or(|peer| {
-                        peer.token.is_none()
-                            || !peer.delivery_enabled
-                            || previous
-                                .get(&delivery.recipient)
-                                .is_none_or(|old| old.token != peer.token)
-                    })
-            });
-        if !membership_changed && !revoked_attempt {
+        let invalidation = |message: &NetworkMessage, delivery: &Delivery| {
+            if !delivery.pending() {
+                return None;
+            }
+            let peer = contexts.get(&delivery.recipient);
+            let private = message.group.is_some();
+            if private
+                && group_between(&contexts, message.sender, delivery.recipient, message.space)
+                    != message.group
+            {
+                return Some("Thread group is no longer available");
+            }
+            (delivery.state == DeliveryState::Delivering
+                && peer.is_none_or(|peer| {
+                    peer.token.is_none()
+                        || !(if private {
+                            peer.group_enabled
+                        } else {
+                            peer.delivery_enabled
+                        })
+                        || previous
+                            .get(&delivery.recipient)
+                            .is_none_or(|old| old.token != peer.token)
+                }))
+            .then_some("Runtime authorization revoked")
+        };
+        let invalid = self.snapshot.messages.iter().any(|message| {
+            message
+                .deliveries
+                .iter()
+                .any(|delivery| invalidation(message, delivery).is_some())
+        });
+        if !membership_changed && !invalid {
             let changed = self
                 .snapshot
                 .members
@@ -521,9 +545,48 @@ impl Actor {
         }
         let mut next = NetworkSnapshot::clone(&self.snapshot);
         let mut changed = false;
+        if membership_changed {
+            for message in &mut next.messages {
+                if message.group.is_none()
+                    && !message.broadcast
+                    && let [delivery] = message.deliveries.as_slice()
+                    && let Some(parent) =
+                        group_between(&contexts, message.sender, delivery.recipient, message.space)
+                {
+                    message.group = Some(parent);
+                    changed = true;
+                }
+            }
+        }
+        if invalid {
+            for message in &mut next.messages {
+                for index in 0..message.deliveries.len() {
+                    if let Some(reason) = invalidation(message, &message.deliveries[index]) {
+                        let delivery = &mut message.deliveries[index];
+                        delivery.state = if delivery.state == DeliveryState::Delivering {
+                            DeliveryState::Unknown {
+                                reason: reason.into(),
+                            }
+                        } else {
+                            DeliveryState::Closed {
+                                reason: reason.into(),
+                            }
+                        };
+                        changed = true;
+                    }
+                }
+            }
+        }
         next.members.retain_mut(|member| {
             let peer = match contexts.get(&member.thread) {
-                Some(peer) if peer.eligible && !peer.dormant && peer.space == member.space => peer,
+                Some(peer)
+                    if peer.parent.is_none()
+                        && peer.eligible
+                        && !peer.dormant
+                        && peer.space == member.space =>
+                {
+                    peer
+                }
                 Some(peer) if peer.space != member.space => {
                     close_deliveries(&mut next.messages, member.thread, "moved");
                     changed = true;
@@ -540,18 +603,6 @@ impl Actor {
                     return false;
                 }
             };
-            if peer.token.is_none()
-                || !peer.delivery_enabled
-                || previous
-                    .get(&member.thread)
-                    .is_none_or(|old| old.token != peer.token)
-            {
-                changed |= revoke_attempts(
-                    &mut next.messages,
-                    member.thread,
-                    "Runtime authorization revoked",
-                );
-            }
             changed |= member.refresh(peer);
             true
         });
@@ -572,8 +623,8 @@ impl Actor {
                 .get(&thread)
                 .context("Conversation context is unavailable")?;
             ensure!(
-                peer.eligible,
-                "Only eligible Conversations may join the Space network"
+                peer.eligible && peer.parent.is_none(),
+                "Only eligible head Conversations may join the Space network"
             );
             if let Some(member) = next
                 .members
@@ -606,13 +657,47 @@ impl Actor {
         self.commit(next).await
     }
 
-    fn caller(&self, token: Uuid) -> Result<&Member> {
+    fn runtime(&self, token: Uuid) -> Result<&Peer> {
         self.healthy()?;
-        let peer = self
-            .peers
+        self.peers
             .values()
             .find(|peer| peer.token == Some(token) && peer.eligible)
-            .context("Invalid or expired Space network capability")?;
+            .context("Invalid or expired Space network capability")
+    }
+
+    fn mailbox(&self, token: Uuid) -> Result<Member> {
+        let peer = self.runtime(token)?;
+        let grouped = match peer.parent {
+            Some(parent) => group_between(&self.peers, peer.thread, parent, peer.space).is_some(),
+            None => self.peers.values().any(|other| {
+                other.parent == Some(peer.thread) && other.eligible && other.space == peer.space
+            }),
+        };
+        if grouped {
+            let mut mailbox = Member::from(peer);
+            mailbox.delivery_enabled = peer.group_enabled
+                || self
+                    .caller(token)
+                    .is_ok_and(|member| member.delivery_enabled);
+            return Ok(mailbox);
+        }
+        self.caller(token).cloned()
+    }
+
+    fn direct(&self, token: Uuid, recipient: Uuid) -> Result<(Member, Member)> {
+        let peer = self.runtime(token)?;
+        if group_between(&self.peers, peer.thread, recipient, peer.space).is_some() {
+            return Ok((Member::from(peer), Member::from(&self.peers[&recipient])));
+        }
+        let caller = self.caller(token)?;
+        Ok((
+            caller.clone(),
+            self.member_in_space(recipient, caller.space)?.clone(),
+        ))
+    }
+
+    fn caller(&self, token: Uuid) -> Result<&Member> {
+        let peer = self.runtime(token)?;
         self.snapshot
             .members
             .iter()
@@ -621,23 +706,18 @@ impl Actor {
     }
 
     async fn call(&mut self, token: Uuid, action: Action) -> Result<Value> {
-        let caller = self.caller(token)?;
         match action {
-            Action::Members => bounded_response(json!({"members": self.snapshot.members.iter()
-                .filter(|member| member.space == caller.space).collect::<Vec<_>>()})),
+            Action::Members => {
+                let caller = self.caller(token)?;
+                bounded_response(json!({"members": self.snapshot.members.iter()
+                    .filter(|member| member.space == caller.space).collect::<Vec<_>>()}))
+            }
             Action::Send {
                 recipient,
                 body,
                 priority,
             } => {
-                let sender = caller.clone();
-                let recipient = self
-                    .snapshot
-                    .members
-                    .iter()
-                    .find(|member| member.thread == recipient && member.space == sender.space)
-                    .context("Recipient is not a joined member of this Space")?
-                    .clone();
+                let (sender, recipient) = self.direct(token, recipient)?;
                 self.send(
                     sender,
                     vec![recipient],
@@ -648,7 +728,7 @@ impl Actor {
                 .await
             }
             Action::Broadcast { body, priority } => {
-                let sender = caller.clone();
+                let sender = self.caller(token)?.clone();
                 let recipients = self
                     .snapshot
                     .members
@@ -683,13 +763,12 @@ impl Actor {
     }
 
     async fn claim(&mut self, token: Uuid) -> Result<Option<DeliveryBatch>> {
-        let caller = self.caller(token)?;
+        let caller = self.mailbox(token)?;
         let peer = &self.peers[&caller.thread];
-        if !caller.automatic
-            || !peer.delivery_enabled
-            || !peer.can_receive
-            || caller.inbound != InboundPolicy::Accept
-        {
+        let space_enabled = self.caller(token).is_ok_and(|member| {
+            member.automatic && peer.delivery_enabled && member.inbound == InboundPolicy::Accept
+        });
+        if !peer.can_receive || !(peer.group_enabled || space_enabled) {
             return Ok(None);
         }
         if self
@@ -710,13 +789,26 @@ impl Actor {
         };
         let mut bytes = encoded_len(&batch)?;
         for message in self.snapshot.messages.iter().filter(|message| {
-            message.space == caller.space && message.priority.can_push(&peer.status)
+            message.space == caller.space
+                && message.priority.can_push(&peer.status)
+                && if message.group.is_some() {
+                    peer.group_enabled
+                } else {
+                    space_enabled
+                }
         }) {
             let Some(delivery) = message.deliveries.iter().find(|delivery| {
                 delivery.recipient == caller.thread && delivery.state == DeliveryState::Queued
             }) else {
                 continue;
             };
+            if batch
+                .messages
+                .first()
+                .is_some_and(|first| first.group != message.group)
+            {
+                break;
+            }
             let mut message = recipient_message(message, delivery);
             message.deliveries[0].state = DeliveryState::Delivering;
             message.deliveries[0].attempt = Some(batch.attempt);
@@ -789,19 +881,23 @@ impl Actor {
             return Ok(());
         }
         let mut next = NetworkSnapshot::clone(&self.snapshot);
-        for delivery in next
-            .messages
-            .iter_mut()
-            .flat_map(|message| &mut message.deliveries)
-        {
+        for (private, delivery) in next.messages.iter_mut().flat_map(|message| {
+            let private = message.group.is_some();
+            message
+                .deliveries
+                .iter_mut()
+                .map(move |delivery| (private, delivery))
+        }) {
             if resolves(delivery) {
                 delivery.state = state.clone();
                 if state == DeliveryState::Queued {
                     delivery.attempt = None;
-                    if self.snapshot.members.iter().any(|member| {
-                        member.thread == delivery.recipient
-                            && member.inbound == InboundPolicy::Refuse
-                    }) {
+                    if !private
+                        && self.snapshot.members.iter().any(|member| {
+                            member.thread == delivery.recipient
+                                && member.inbound == InboundPolicy::Refuse
+                        })
+                    {
                         delivery.state = DeliveryState::Refused {
                             reason: "Recipient refused before native dispatch".into(),
                         };
@@ -826,20 +922,13 @@ impl Actor {
         };
         validate_report(&report)?;
         ensure!(child != parent, "A Subagent cannot report to itself");
-        let sender = self
-            .snapshot
-            .members
-            .iter()
-            .find(|member| member.thread == child)
-            .context("Subagent is not a joined member of the Space network")?
-            .clone();
-        let recipient = self
-            .snapshot
-            .members
-            .iter()
-            .find(|member| member.thread == parent && member.space == sender.space)
-            .context("Parent Conversation is not a joined member of the Subagent's Space")?
-            .clone();
+        let sender = self.peers.get(&child).context("Subagent is unavailable")?;
+        ensure!(
+            group_between(&self.peers, child, parent, sender.space) == Some(parent),
+            "Only a Subagent can report to its own parent"
+        );
+        let sender = Member::from(sender);
+        let recipient = Member::from(&self.peers[&parent]);
         let mut options = MessageOptions::new(Priority::Normal);
         options.report = Some(report);
         let response = self
@@ -897,6 +986,11 @@ impl Actor {
         }
         let message = NetworkMessage {
             id: Uuid::new_v4(),
+            group: if let [recipient] = recipients.as_slice() {
+                group_between(&self.peers, sender.thread, recipient.thread, sender.space)
+            } else {
+                None
+            },
             space: sender.space,
             sender: sender.thread,
             sender_name: sender.title,
@@ -928,6 +1022,19 @@ impl Actor {
         next.messages.push(message);
         self.commit(next).await?;
         Ok(response)
+    }
+}
+
+fn group_between(peers: &BTreeMap<Uuid, Peer>, a: Uuid, b: Uuid, space: Uuid) -> Option<Uuid> {
+    let a = peers.get(&a)?;
+    let b = peers.get(&b)?;
+    if !a.eligible || !b.eligible || a.space != space || b.space != space {
+        return None;
+    }
+    match (a.parent, b.parent) {
+        (Some(parent), None) if parent == b.thread => Some(parent),
+        (None, Some(parent)) if parent == a.thread => Some(parent),
+        _ => None,
     }
 }
 
@@ -1015,6 +1122,7 @@ fn close_deliveries(messages: &mut [NetworkMessage], thread: Uuid, reason: &str)
     let mut closed = false;
     for delivery in messages
         .iter_mut()
+        .filter(|message| message.group.is_none())
         .flat_map(|message| &mut message.deliveries)
     {
         if delivery.recipient == thread {
@@ -1037,6 +1145,7 @@ fn recipient_message(message: &NetworkMessage, delivery: &Delivery) -> NetworkMe
     NetworkMessage {
         id: message.id,
         space: message.space,
+        group: message.group,
         sender: message.sender,
         sender_name: message.sender_name.clone(),
         body: message.body.clone(),
@@ -1206,6 +1315,15 @@ fn validate_snapshot(snapshot: &NetworkSnapshot) -> Result<()> {
         if let Some(report) = &message.report {
             validate_report(report)?;
         }
+        if let Some(group) = message.group {
+            ensure!(
+                !message.broadcast
+                    && matches!(message.deliveries.as_slice(), [delivery]
+                if delivery.recipient != message.sender
+                    && (delivery.recipient == group || (message.sender == group && message.report.is_none()))),
+                "Invalid private group message"
+            );
+        }
         ensure!(
             !message.deliveries.is_empty() && message.deliveries.len() <= MAX_MEMBERS,
             "Invalid saved delivery count"
@@ -1270,7 +1388,8 @@ fn validate_snapshot(snapshot: &NetworkSnapshot) -> Result<()> {
             }
             if delivery.pending() {
                 ensure!(
-                    members.get(&delivery.recipient) == Some(&message.space),
+                    message.group.is_some()
+                        || members.get(&delivery.recipient) == Some(&message.space),
                     "Saved pending delivery has no joined recipient in its Space"
                 );
                 pending += 1;
@@ -1387,6 +1506,8 @@ mod tests {
     fn peer(space: Uuid, name: &str) -> Peer {
         Peer {
             thread: Uuid::new_v4(),
+            parent: None,
+            group_enabled: true,
             space,
             title: name.into(),
             project: "project".into(),

@@ -18,6 +18,7 @@ impl AppState {
     pub fn is_untouched(&self, thread: &Thread) -> bool {
         let id = thread.id;
         let unused = !thread.archived
+            && thread.subagent.is_none()
             && thread.remote.is_none()
             && thread.created_at == thread.updated_at
             && thread.draft.is_empty()
@@ -30,6 +31,12 @@ impl AppState {
             && match thread.kind {
                 ThreadKind::Conversation => {
                     thread.title == crate::titles::DEFAULT_CONVERSATION_TITLE
+                        && !self.snapshot.threads.iter().any(|child| {
+                            child
+                                .subagent
+                                .as_ref()
+                                .is_some_and(|link| link.parent == id)
+                        })
                         && self.conversations.get(&id).is_none_or(|session| {
                             !session.preparing
                                 && !session.messages.iter().any(|message| {
@@ -50,10 +57,22 @@ impl AppState {
     }
 
     pub fn thread_listed_in(&self, thread: &Thread, space: SpaceId) -> bool {
-        if thread.subagent.is_some() || !self.thread_in_space(thread.id, space) {
-            return false;
+        self.thread_in_space(thread.id, space)
+            && (self.thread_open_in(thread.id, space) || !self.is_untouched(thread))
+    }
+
+    pub(crate) fn set_thread_group_collapsed(&mut self, parent: ThreadId, collapsed: bool) {
+        let changed = if collapsed {
+            self.collapsed_thread_groups.insert(parent)
+        } else {
+            self.collapsed_thread_groups.remove(&parent)
+        };
+        if changed && self.storage_error.is_none() && !self.shutting_down {
+            self.set_setting(
+                "collapsed_thread_groups",
+                json!(self.collapsed_thread_groups),
+            );
         }
-        self.thread_open_in(thread.id, space) || !self.is_untouched(thread)
     }
 
     pub(crate) fn thread_open_in(&self, id: ThreadId, space: SpaceId) -> bool {
@@ -502,7 +521,9 @@ mod tests {
                     number: 12,
                     title: "Update examples".into(),
                 };
-                state.set_thread_issue(project, id, link.clone(), true).unwrap();
+                state
+                    .set_thread_issue(project, id, link.clone(), true)
+                    .unwrap();
                 state.toggle_thread_sidebar(id, SidebarTab::Issues);
                 assert!(state.thread_sidebar_open(id));
                 assert_eq!(state.thread_sidebar_tab(id), SidebarTab::Issues);

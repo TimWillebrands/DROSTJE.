@@ -79,6 +79,7 @@ gpui_kit::actions!(
         SearchThreads,
         RefreshFactoryRuns,
         Settings,
+        ConfigureCootjeMode,
         CustomizeTheme,
         InstallPi,
         ResetLayout,
@@ -94,6 +95,7 @@ gpui_kit::actions!(
         ResumeNetworkDelivery,
         ShowNetworkMembers,
         ShowNetworkMessages,
+        ShowGroupMessages,
         ShowSubagents,
         OpenSubagent,
         StopSubagent,
@@ -308,6 +310,7 @@ pub enum Command {
     SearchThreads,
     RefreshFactoryRuns,
     Settings,
+    ConfigureCootjeMode,
     CustomizeTheme,
     InstallPi,
     ResetLayout,
@@ -324,6 +327,7 @@ pub enum Command {
     ResumeNetworkDelivery,
     ShowNetworkMembers,
     ShowNetworkMessages,
+    ShowGroupMessages,
     ShowSubagents,
     OpenSubagent,
     StopSubagent,
@@ -348,7 +352,7 @@ pub enum Command {
     InsertSlashCommand,
 }
 impl Command {
-    pub const ALL: [Self; 100] = [
+    pub const ALL: [Self; 102] = [
         Self::NewSpace,
         Self::RenameSpace,
         Self::DeleteSpace,
@@ -411,6 +415,7 @@ impl Command {
         Self::SearchThreads,
         Self::RefreshFactoryRuns,
         Self::Settings,
+        Self::ConfigureCootjeMode,
         Self::CustomizeTheme,
         Self::InstallPi,
         Self::ResetLayout,
@@ -426,6 +431,7 @@ impl Command {
         Self::ResumeNetworkDelivery,
         Self::ShowNetworkMembers,
         Self::ShowNetworkMessages,
+        Self::ShowGroupMessages,
         Self::ShowSubagents,
         Self::OpenSubagent,
         Self::StopSubagent,
@@ -515,6 +521,7 @@ impl Command {
             Self::SearchThreads => "Search threads…",
             Self::RefreshFactoryRuns => "Refresh Factory runs",
             Self::Settings => "Settings…",
+            Self::ConfigureCootjeMode => "Configure Cootje mode…",
             Self::CustomizeTheme => "Customize theme…",
             Self::InstallPi => "Install Pi",
             Self::ResetLayout => "Reset layout",
@@ -530,6 +537,7 @@ impl Command {
             Self::ResumeNetworkDelivery => "Resume network delivery (allow automatic paid turns)",
             Self::ShowNetworkMembers => "Show network members",
             Self::ShowNetworkMessages => "Show network messages",
+            Self::ShowGroupMessages => "Show group messages (private)",
             Self::ShowSubagents => "Show Subagents",
             Self::OpenSubagent => "Open Subagent",
             Self::StopSubagent => "Stop Subagent",
@@ -620,6 +628,7 @@ impl Command {
             Self::SearchThreads => Box::new(SearchThreads),
             Self::RefreshFactoryRuns => Box::new(RefreshFactoryRuns),
             Self::Settings => Box::new(Settings),
+            Self::ConfigureCootjeMode => Box::new(ConfigureCootjeMode),
             Self::CustomizeTheme => Box::new(CustomizeTheme),
             Self::InstallPi => Box::new(InstallPi),
             Self::ResetLayout => Box::new(ResetLayout),
@@ -636,6 +645,7 @@ impl Command {
             Self::ResumeNetworkDelivery => Box::new(ResumeNetworkDelivery),
             Self::ShowNetworkMembers => Box::new(ShowNetworkMembers),
             Self::ShowNetworkMessages => Box::new(ShowNetworkMessages),
+            Self::ShowGroupMessages => Box::new(ShowGroupMessages),
             Self::ShowSubagents => Box::new(ShowSubagents),
             Self::OpenSubagent => Box::new(OpenSubagent),
             Self::StopSubagent => Box::new(StopSubagent),
@@ -831,6 +841,7 @@ impl Command {
             | Self::ToggleAgents
             | Self::ShowNetworkMembers
             | Self::ShowNetworkMessages
+            | Self::ShowGroupMessages
             | Self::ShowSubagents
             | Self::OpenSubagent
             | Self::StopSubagent
@@ -2119,12 +2130,15 @@ impl Render for Palette {
                 Some(reason) => format!("{} — {reason}", command.label()),
                 None => command.label().to_owned(),
             };
-            commands = commands.item(
-                CommandItem::new()
-                    .label(label)
-                    .action(command.action())
-                    .disabled(reason.is_some()),
-            );
+            let item = CommandItem::new()
+                .label(label)
+                .action(command.action())
+                .disabled(reason.is_some());
+            commands = commands.item(if command == Command::ConfigureCootjeMode {
+                item.keywords(["cootje-setup", "cootje setup", "cootje mode settings"])
+            } else {
+                item
+            });
             targets[0].push(PaletteTarget::Command(command));
         }
         let mut projects = CommandGroup::new().label("Projects");
@@ -2431,6 +2445,9 @@ impl Render for Palette {
             .on_action(cx.listener(|this, _: &Settings, w, cx| {
                 this.run(PaletteTarget::Command(Command::Settings), w, cx)
             }))
+            .on_action(cx.listener(|this, _: &ConfigureCootjeMode, w, cx| {
+                this.run(PaletteTarget::Command(Command::ConfigureCootjeMode), w, cx)
+            }))
             .on_action(cx.listener(|this, _: &ResetLayout, w, cx| {
                 this.run(PaletteTarget::Command(Command::ResetLayout), w, cx)
             }))
@@ -2483,6 +2500,9 @@ impl Render for Palette {
             }))
             .on_action(cx.listener(|this, _: &ShowNetworkMessages, w, cx| {
                 this.run(PaletteTarget::Command(Command::ShowNetworkMessages), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowGroupMessages, w, cx| {
+                this.run(PaletteTarget::Command(Command::ShowGroupMessages), w, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowSubagents, w, cx| {
                 this.run(PaletteTarget::Command(Command::ShowSubagents), w, cx)

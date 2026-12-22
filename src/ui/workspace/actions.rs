@@ -204,6 +204,9 @@ impl Workspace {
             this.execute(Command::RefreshFactoryRuns, w, cx)
         }))
         .on_action(cx.listener(|this, _: &Settings, w, cx| this.execute(Command::Settings, w, cx)))
+        .on_action(cx.listener(|this, _: &ConfigureCootjeMode, w, cx| {
+            this.execute(Command::ConfigureCootjeMode, w, cx)
+        }))
         .on_action(
             cx.listener(|this, _: &ToggleAgents, w, cx| this.execute(Command::ToggleAgents, w, cx)),
         )
@@ -215,6 +218,9 @@ impl Workspace {
         }))
         .on_action(cx.listener(|this, _: &ShowNetworkMessages, w, cx| {
             this.execute(Command::ShowNetworkMessages, w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &ShowGroupMessages, w, cx| {
+            this.execute(Command::ShowGroupMessages, w, cx)
         }))
         .on_action(
             cx.listener(|this, _: &ShowSubagents, w, cx| {

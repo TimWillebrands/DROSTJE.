@@ -169,8 +169,8 @@ fn missing_values_read_as_a_dash_and_null_settings_as_their_defaults() {
 #[test]
 fn the_empty_list_says_why_no_subagent_can_start_or_that_the_agent_can_start_them() {
     assert_eq!(
-        empty_hint(Some("Join the Space network first")),
-        "Join the Space network first"
+        empty_hint(Some("Archived history is read-only")),
+        "Archived history is read-only"
     );
     assert_eq!(empty_hint(None), EMPTY_CAN_START);
 }

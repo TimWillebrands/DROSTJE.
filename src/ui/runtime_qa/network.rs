@@ -180,6 +180,15 @@ fn render_messages(cx: &mut TestAppContext, fixture: &Fixture, thread: Uuid) {
         }
     }
     cx.simulate_keystrokes(fixture.window.into(), "escape");
+    cx.dispatch_action(fixture.window.into(), commands::ShowGroupMessages);
+    settle_frames(cx, fixture);
+    cx.update_window(fixture.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-space-network").is_none());
+        assert!(window.try_find("network-selection-detail").is_none());
+    })
+    .unwrap();
+    cx.dispatch_action(fixture.window.into(), commands::ShowNetworkMessages);
 }
 
 #[gpui_kit::test]
@@ -444,6 +453,7 @@ async fn space_network_restore_requires_fresh_automatic_consent(cx: &mut TestApp
     let (closed, second) = network
         .messages
         .iter()
+        .filter(|message| message.group.is_none())
         .find_map(|message| {
             message
                 .deliveries
@@ -523,6 +533,13 @@ async fn space_network_restore_requires_fresh_automatic_consent(cx: &mut TestApp
     .await;
     assert_eq!(private_input(cx, &restored, second), private);
     render_messages(cx, &restored, second);
+    until(
+        cx,
+        "resumed peer admission settled without provider access",
+        Duration::from_secs(25),
+        |cx| !restored.state.read(cx).active_threads.contains(&second),
+    )
+    .await;
     quit(cx, &restored).await;
     println!(
         "Automatic network restart QA: real saved legacy consent remained paused until explicit Resume; queued native delivery and private input preserved. data={}",

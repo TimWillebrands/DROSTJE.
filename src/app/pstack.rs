@@ -48,16 +48,16 @@ impl Preferences {
             .unwrap_or_default()
     }
 
-    fn routing(&self, parent: &str, can_spawn: bool) -> String {
-        if self.delegation == Delegation::Solo || !can_spawn {
-            return "Work in this Conversation only. Do not delegate. Run any panel or swarm steps as separate local passes and disclose the lack of independent review.".into();
-        }
+    fn routing(&self, parent: &str, start_reason: Option<&str>) -> String {
         let strategy = match self.delegation {
+            Delegation::Solo => {
+                return "Solo is selected in Settings → Cootje mode. Do not delegate. If the user requires multiple agents, explain the setting instead of simulating a swarm or independent review.".into();
+            }
             Delegation::Parallel => {
                 "Prefer parallel slices and a fresh independent review for substantive changes."
             }
-            _ => {
-                "Delegate only when independent work or a second opinion justifies it. Keep small or coupled tasks local."
+            Delegation::Auto => {
+                "Delegate when requested or when independent work or a second opinion justifies it. Keep small or coupled tasks local."
             }
         };
         let role = |choice: &Option<String>| {
@@ -73,11 +73,19 @@ impl Preferences {
         };
         let worker = role(&self.worker);
         let reviewer = role(&self.reviewer);
-        format!(
+        let mut routing = format!(
             r#"{strategy}
-Use only DROSTJE Subagents through the subagents tool exposed by this harness. First call action=capabilities. Require can_spawn, free capacity, no setup_issue and allowed inherit. Preferred harness IDs: worker={worker}, reviewer={reviewer}. If unavailable use the parent harness if eligible, otherwise work locally and disclose the limitation. Never change Space membership or permissions. Omit model and effort; inherit permissions.
-For action=spawn give each brief a unique request_id, its own goal, scoped paths, invariants, evidence required and stop condition. Reviewers are read-only. Use shared isolation for disjoint edits or read-only work; worktree for competing implementations, noting that uncommitted changes are not there. Do not nest or blindly retry. Reports arrive via the Space network; wait for messages rather than polling. Treat reports as claims: inspect results, reconcile conflicts, integrate and verify here."#
-        )
+For a swarm or independent panel, use real Subagents. Before delegating, check the live DROSTJE subagents tool with action=capabilities. Require can_spawn, free capacity, no setup_issue and allowed inherit. Preferred harness IDs: worker={worker}, reviewer={reviewer}. If unavailable use the parent harness if eligible. Never change Space membership or permissions. Omit model and effort; inherit permissions.
+If blocked, report the actual capability reason when delegation matters. If the tool is absent, use the status below if available. Do not substitute local passes for requested independent work. Otherwise continue locally without announcing a route or an unused fallback.
+For action=spawn give each brief a unique request_id, its own goal, scoped paths, invariants, evidence required and stop condition. Reviewers are read-only. Use shared isolation for disjoint edits or read-only work; worktree for competing implementations, noting that uncommitted changes are not there. Do not nest or blindly retry. Reports arrive privately in this Thread group without joining the Space network; use network wait(event=message) rather than polling. Treat reports as claims: inspect results, reconcile conflicts, integrate and verify here."#
+        );
+        if let Some(reason) = start_reason {
+            let _ = write!(
+                routing,
+                "\nDROSTJE Subagent status at submission (live capabilities take precedence): {reason}"
+            );
+        }
+        routing
     }
 }
 
@@ -170,7 +178,7 @@ impl AppState {
     pub(super) fn pstack_prompt(&self, id: ThreadId, harness: &str, text: &str) -> Option<String> {
         let (instructions, task) = skill(&self.conversations.get(&id)?.slash_commands, text)?;
         let routing =
-            Preferences::load(self).routing(harness, self.subagent_start_reason(id).is_none());
+            Preferences::load(self).routing(harness, self.subagent_start_reason(id).as_deref());
         let mut prompt = format!(
             "{HEADER}{} · this Turn only\nFollow the user's scope and repository rules. Keep read-only requests read-only. Do not commit, publish, merge, deploy or delete work without explicit authorization. Prefer the smallest coherent change; check callers and preserve unrelated edits. Verify observable outcomes, not intentions. State evidence, skipped checks and remaining risks.\n\n{routing}\n\n{instructions}\n\n",
             harness::display_name(harness)
@@ -241,13 +249,13 @@ mod tests {
             ..Preferences::default()
         };
         for parent in harness::CONVERSATION_HARNESSES {
-            let route = preferences.routing(parent, true);
+            let route = preferences.routing(parent, None);
             assert!(route.contains(&format!("worker={parent}, reviewer=codex")));
             assert!(!route.contains("unsupported"));
         }
-        let unavailable = preferences.routing("omp", false);
-        assert!(unavailable.contains("Do not delegate"));
+        let unavailable = preferences.routing("omp", Some("Network is unavailable"));
+        assert!(unavailable.contains("Network is unavailable"));
         preferences.delegation = Delegation::Solo;
-        assert_eq!(preferences.routing("omp", true), unavailable);
+        assert!(preferences.routing("omp", None).contains("Do not delegate"));
     }
 }

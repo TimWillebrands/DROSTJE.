@@ -409,7 +409,10 @@ impl Workspace {
                 }
                 None
             }
-            Command::ShowNetworkMembers | Command::ShowNetworkMessages | Command::ShowSubagents => {
+            Command::ShowNetworkMembers
+            | Command::ShowNetworkMessages
+            | Command::ShowGroupMessages
+            | Command::ShowSubagents => {
                 let id = self
                     .state
                     .read(cx)
@@ -421,6 +424,7 @@ impl Workspace {
                         let view = match command {
                             Command::ShowNetworkMembers => crate::ui::network::View::Members,
                             Command::ShowNetworkMessages => crate::ui::network::View::Messages,
+                            Command::ShowGroupMessages => crate::ui::network::View::GroupMessages,
                             _ => crate::ui::network::View::Subagents,
                         };
                         network.update(cx, |network, cx| network.show_view(view, window, cx));
@@ -651,7 +655,9 @@ impl Workspace {
                 }
                 None
             }
-            Command::Settings => Some(DialogKind::Settings(self.state.read(cx).selected_project)),
+            Command::Settings | Command::ConfigureCootjeMode => {
+                Some(DialogKind::Settings(self.state.read(cx).selected_project))
+            }
             Command::CustomizeTheme => {
                 self.open_theme_editor(window, cx);
                 None
@@ -781,6 +787,12 @@ impl Workspace {
         };
         if let Some(kind) = kind {
             self.open_dialog(kind, window, cx);
+            if command == Command::ConfigureCootjeMode
+                && let Some(dialog) = &self.dialog
+                && matches!(dialog.read(cx).kind, DialogKind::Settings(_))
+            {
+                dialog.update(cx, |dialog, cx| dialog.show_cootje_mode(cx));
+            }
         }
         cx.notify();
     }

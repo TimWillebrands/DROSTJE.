@@ -713,9 +713,10 @@ impl SurfaceContent {
         let diagnostics = diagnostics_group(state, owner);
         let phones = self.phones_groups(state, readonly, owner);
         let pstack = fields("Cootje mode instructions", &pstack::KEYS).description(
-            "Start a Draft with /cootje-mode followed by a task, or choose a workflow like /cootje-mode:swarm. Cootje mode applies only to that Turn. Harness choices guide delegation; they do not grant permissions.",
+            "Start a Draft with /cootje-mode or /cootje-mode:swarm and a task. Applies to one Turn. Auto and Parallel can start Subagents in a local Conversation. Private group messages and reports can start paid Turns without joining the Space network.",
         );
-        let destination = match self.error_field {
+        let destination = match self.settings_focus.or(self.error_field) {
+            Some("pstack_enabled") => "Cootje mode",
             Some("remote_host") => "Hosts",
             Some(crate::app::PHONE_SERVER_SETTING) => "Phones",
             Some(LLAMA_MODEL_REFERENCE) => "Titles",

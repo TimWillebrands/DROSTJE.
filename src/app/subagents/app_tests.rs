@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::network::Request;
-use crate::network::{DeliveryBatch, InboundPolicy, Member, Network, NetworkMessage, Peer};
+use crate::network::{DeliveryBatch, NetworkMessage};
 use crate::store::Store;
 use gpui_kit::{Entity, TestAppContext};
 use std::prelude::rust_2024::test;
@@ -16,7 +16,7 @@ struct Fixture {
     directory: PathBuf,
     state: Entity<AppState>,
     project: ProjectId,
-    work: async_channel::Receiver<Request>,
+    work: Option<async_channel::Receiver<Request>>,
     runtimes: std::cell::RefCell<HashMap<ThreadId, Runtime>>,
 }
 
@@ -91,6 +91,10 @@ fn open_store(cx: &mut TestAppContext, directory: &Path, store: Store) -> Entity
 }
 
 fn open(cx: &mut TestAppContext) -> Fixture {
+    open_with_network(cx, false)
+}
+
+fn open_with_network(cx: &mut TestAppContext, live: bool) -> Fixture {
     cx.dispatcher.allow_parking();
     let directory = std::env::temp_dir().join(format!("drostje-subagents-{}", Uuid::new_v4()));
     let root = directory.join("repo");
@@ -115,7 +119,7 @@ fn open(cx: &mut TestAppContext) -> Fixture {
     });
     let work = state.update(cx, |state, _| {
         state.select_project(project_id);
-        state.network.capture_requests()
+        (!live).then(|| state.network.capture_requests())
     });
     Fixture {
         directory,
@@ -141,29 +145,6 @@ fn attach(
     (token, native)
 }
 
-fn join(state: &mut AppState, id: ThreadId) {
-    let space = state.thread_space(id).unwrap();
-    let thread = state.snapshot.threads.iter().find(|t| t.id == id).unwrap();
-    let member = Member {
-        thread: id,
-        space,
-        title: thread.title.clone(),
-        project: "Subagents".into(),
-        worktree: String::new(),
-        harness: thread.harness.clone(),
-        status: "Idle".into(),
-        online: true,
-        automatic: true,
-        delivery_enabled: true,
-        activity: String::new(),
-        tags: Vec::new(),
-        inbound: InboundPolicy::Accept,
-    };
-    Arc::make_mut(&mut state.network.snapshot)
-        .members
-        .push(member);
-}
-
 fn parent(
     f: &Fixture,
     cx: &mut TestAppContext,
@@ -178,7 +159,6 @@ fn parent(
         thread.permission_mode = permission.map(str::to_owned);
         state.save_thread(thread);
         let (token, native) = attach(state, id);
-        join(state, id);
         Runtime { id, token, native }
     })
 }
@@ -309,7 +289,8 @@ fn status_of(f: &Fixture, cx: &mut TestAppContext, parent: ThreadId, child: Thre
 }
 
 fn drain(f: &Fixture) -> Vec<Request> {
-    std::iter::from_fn(|| f.work.try_recv().ok()).collect()
+    let work = f.work.as_ref().unwrap();
+    std::iter::from_fn(|| work.try_recv().ok()).collect()
 }
 
 fn joined(requests: &[Request]) -> Vec<ThreadId> {
@@ -415,6 +396,28 @@ fn interrupted(native: &async_channel::Receiver<ConversationCommand>) -> bool {
 }
 
 #[gpui_kit::test]
+fn pstack_can_delegate_without_network_membership(cx: &mut TestAppContext) {
+    let f = open(cx);
+    let id = parent(&f, cx, "omp", None).id;
+    f.state.update(cx, |state, _| {
+        assert!(!state.network_joined(id));
+        assert_eq!(state.subagent_capabilities(id)["can_spawn"], true);
+        let task = "/cootje-mode:swarm check both packages";
+        for policy in ["auto", "parallel"] {
+            state.set_setting("pstack", json!({"delegation": policy, "worker": "pi"}));
+            let prompt = state.pstack_prompt(id, "omp", task).unwrap();
+            assert!(prompt.contains("action=capabilities"));
+            assert!(prompt.contains("worker=pi"));
+            assert!(!prompt.contains("Do not delegate"));
+        }
+        state.set_setting("pstack", json!({"delegation": "solo"}));
+        let solo = state.pstack_prompt(id, "omp", task).unwrap();
+        assert!(solo.contains("Solo"));
+        assert!(!solo.contains("action=spawn"));
+    });
+}
+
+#[gpui_kit::test]
 fn pstack_expands_only_at_dispatch_and_keeps_the_original_for_recovery(cx: &mut TestAppContext) {
     let f = open(cx);
     let runtime = parent(&f, cx, "claude-code", Some("default"));
@@ -494,7 +497,9 @@ fn a_shared_spawn_creates_a_linked_child_that_is_saved_before_the_reply(cx: &mut
     assert_eq!(thread.project_id, f.project);
     f.state.update(cx, |state, _| {
         assert_eq!(state.thread_space(child), state.thread_space(parent.id));
-        assert!(!state.thread_listed_in(&thread, state.active_space));
+        assert!(state.thread_listed_in(&thread, state.active_space));
+        assert!(!state.network_joined(child));
+        assert!(state.network_join_reason(child).is_some());
         assert!(!state.open_threads.contains(&child), "nothing opens a tab");
         assert_eq!(state.selected_thread, Some(parent.id));
         assert!(
@@ -509,11 +514,7 @@ fn a_shared_spawn_creates_a_linked_child_that_is_saved_before_the_reply(cx: &mut
         state.close_thread(parent.id);
         assert!(!state.network_attended(child));
     });
-    assert_eq!(
-        joined(&drain(&f)),
-        vec![child],
-        "the child joins with consent inherited"
-    );
+    assert!(joined(&drain(&f)).is_empty());
 }
 
 #[gpui_kit::test]
@@ -545,7 +546,7 @@ fn a_repeated_request_id_returns_the_same_child_without_side_effects(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn spawns_are_refused_for_depth_capacity_consent_setup_and_permission(cx: &mut TestAppContext) {
+fn spawns_are_refused_for_depth_capacity_setup_and_permission(cx: &mut TestAppContext) {
     let f = open(cx);
     let parent = parent(&f, cx, "claude-code", Some("plan"));
     let refused = |f: &Fixture, cx: &mut TestAppContext, fields: Value, expected: &str| {
@@ -679,29 +680,11 @@ fn spawns_are_refused_for_depth_capacity_consent_setup_and_permission(cx: &mut T
             .contains("no longer belongs to this Conversation runtime")
     );
 
-    f.state.update(cx, |state, _| {
-        Arc::make_mut(&mut state.network.snapshot)
-            .members
-            .retain(|member| member.thread != parent.id);
-    });
-    refused(
-        &f,
-        cx,
-        json!({"prompt": "x", "request_id": "unjoined"}),
-        "allow automatic delivery",
-    );
     f.state.read_with(cx, |state, _| {
-        assert_eq!(
-            state.subagent_start_reason(parent.id).as_deref(),
-            Some(NEEDS_AUTOMATIC_DELIVERY)
-        );
         assert_eq!(
             state.subagent_start_reason(child).as_deref(),
             Some(SUBAGENT_CANNOT_START_SUBAGENTS)
         );
-    });
-    f.state.update(cx, |state, _| join(state, parent.id));
-    f.state.read_with(cx, |state, _| {
         assert_eq!(state.subagent_start_reason(parent.id), None);
     });
     let mut runtimes = Vec::new();
@@ -815,48 +798,72 @@ fn the_first_prompt_dispatches_after_the_runtime_is_saved_and_its_end_is_reporte
         reports(drain(&f)).is_empty(),
         "a turn is reported exactly once"
     );
+}
 
-    let (store, space) = f.state.read_with(cx, |state, _| {
-        (state.store.clone(), state.thread_space(parent.id).unwrap())
-    });
-    let (mailbox, snapshots) = Network::start(store, None).unwrap();
-    let peer = |thread: ThreadId, title: &str| Peer {
-        thread,
-        space,
-        title: title.into(),
-        project: "Subagents".into(),
-        worktree: String::new(),
-        harness: "omp".into(),
-        status: "Idle".into(),
-        token: Some(Uuid::new_v4()),
-        eligible: true,
-        delivery_enabled: true,
-        can_receive: true,
-        dormant: false,
-    };
-    let message = smol::block_on(async {
-        mailbox
-            .sync(vec![peer(parent.id, "Parent"), peer(child, "Child")])
-            .await?;
-        mailbox.set_joined(parent.id, true).await?;
-        mailbox.set_joined(child, true).await?;
-        mailbox
-            .report(child, parent.id, report.clone(), body.clone())
-            .await
-    })
-    .unwrap();
-    let snapshot = std::iter::from_fn(|| snapshots.try_recv().ok())
-        .last()
-        .unwrap();
-    let delivered = snapshot.messages.iter().find(|m| m.id == message).unwrap();
-    assert_eq!(delivered.report, Some(report));
-    assert_eq!(delivered.body, body);
-    assert_eq!(delivered.sender, child);
-    assert_eq!(delivered.deliveries[0].recipient, parent.id);
-    assert_eq!(
-        delivered.deliveries[0].state,
-        crate::network::DeliveryState::Queued
+#[gpui_kit::test]
+fn private_reports_and_followups_start_native_turns_without_space_consent(cx: &mut TestAppContext) {
+    let f = open_with_network(cx, true);
+    let parent = parent(&f, cx, "omp", None);
+    let child = spawned(
+        &f,
+        cx,
+        &parent,
+        json!({"prompt":"Check", "request_id":"private"}),
     );
+    let turn = start_turn(&f, cx, &child);
+    say(&f, cx, child.id, "Reviewed");
+    settle(&f, cx, child.id, turn, TurnOutcome::Completed);
+    let receive = |cx: &mut TestAppContext, runtime: &Runtime| {
+        let delivery = wait(cx, "private delivery", |_| {
+            match runtime.native.try_recv() {
+                Ok(ConversationCommand::DeliverPeer(delivery)) => Some(delivery),
+                _ => None,
+            }
+        });
+        let attempt = delivery.attempt;
+        f.state.update(cx, |state, cx| {
+            assert!(state.network.snapshot.members.is_empty());
+            assert!(!state.network_delivery_enabled(runtime.id));
+            state.receive_conversation(
+                runtime.id,
+                ConversationEvent::PeerDelivery {
+                    attempt,
+                    outcome: harness::PeerDeliveryOutcome::Accepted,
+                },
+                cx,
+            );
+            state.receive_conversation(
+                runtime.id,
+                ConversationEvent::PeerTurnStarted {
+                    request_id: attempt,
+                },
+                cx,
+            );
+            assert!(state.active_threads.contains(&runtime.id));
+        });
+        assert!(!interrupted(&runtime.native));
+        delivery
+    };
+    let report = receive(cx, &parent);
+    assert_eq!(report.messages[0].report.as_ref().unwrap().turn, turn);
+    assert_eq!(report.messages[0].body, "Reviewed");
+    let (reply, result) = std::sync::mpsc::channel();
+    f.state.update(cx, |state, _| {
+        state.network_tool(
+            parent.id,
+            parent.token,
+            crate::network::Action::Send {
+                recipient: child.id,
+                body: "Continue".into(),
+                priority: crate::network::Priority::Normal,
+            },
+            reply,
+        )
+    });
+    wait(cx, "follow-up accepted", |_| result.try_recv().ok()).unwrap();
+    let followup = receive(cx, &child);
+    assert_eq!(followup.messages[0].body, "Continue");
+    assert_eq!(followup.messages[0].sender, parent.id);
 }
 
 #[gpui_kit::test]
@@ -995,7 +1002,6 @@ fn a_parent_stop_before_the_turn_starts(
         json!({"prompt": "One", "request_id": "one"}),
     );
     let child = runtime.id;
-    f.state.update(cx, |state, _| join(state, child));
     let first = start_turn(&f, cx, &runtime);
     settle(&f, cx, child, first, TurnOutcome::Completed);
     assert_eq!(reports(drain(&f)).len(), 1);
@@ -1066,6 +1072,7 @@ fn a_parent_stop_of_a_peer_turn_that_has_not_started_yet_is_stopping_and_reports
             "space": space,
             "sender": parent,
             "sender_name": "Parent on omp",
+            "group": parent,
             "body": "Also check the tests",
             "broadcast": false,
             "created_at": "2026-12-04T10:00:00Z",
@@ -1075,7 +1082,7 @@ fn a_parent_stop_of_a_peer_turn_that_has_not_started_yet_is_stopping_and_reports
         .unwrap();
         let attempt = Uuid::new_v4();
         f.state.update(cx, |state, _| {
-            assert!(state.network_delivery_enabled(child));
+            assert!(!state.network_joined(child));
             let generation = state.conversations[&child].generation;
             state.dispatch_network_claim(
                 child,

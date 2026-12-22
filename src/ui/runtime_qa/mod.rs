@@ -37,6 +37,7 @@ mod focus;
 mod issues;
 mod network;
 mod persistence;
+mod projects;
 mod review;
 mod settings;
 mod spaces;

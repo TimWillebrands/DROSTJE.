@@ -69,11 +69,15 @@ Terminaltabs blijven draaien als je van thread wisselt, maar beginnen na een app
 
 ### Cootje mode
 
+Open het commandopalet met `Cmd-Shift-P`, typ `cootje-setup` en druk op Return om direct naar **Settings → Cootje mode** te gaan.
+
 Typ `/cootje-mode` en je opdracht in de composer, bijvoorbeeld `/cootje-mode Zoek uit waarom de export vastloopt. Wijzig nog niets.` DROSTJE. voegt voor die ene Turn een werkwijze toe aan je prompt. Deze eigen uitwerking van [pstack](https://github.com/cursor/plugins/tree/main/pstack) werkt met alle zes de agents, zonder extra installatie.
 
 Typ `/cootje-mode:` om een specifieke aanpak te kiezen. Met `/cootje-mode:how` volg je een codepad, met `/cootje-mode:arena` vergelijk je oplossingen voor dezelfde vraag, met `/cootje-mode:swarm` verdeel je onafhankelijk werk en met `/cootje-mode:interrogate` laat je wijzigingen beoordelen. Een gelijknamige opdracht die de agent zelf aanbiedt, krijgt voorrang.
 
-In **Settings → Cootje mode** zet je de ingebouwde opdrachten aan of uit en kies je hoe de agent werk verdeelt en welke harnesses je voor uitvoering en beoordeling verkiest. Dat zijn instructies, geen extra rechten. Alleen een lokale Conversation die met automatische bezorging deelneemt aan het Space-netwerk kan Subagents starten. Anders voert de agent de stappen zelf uit. Je volgt Subagents in **Agents**.
+In **Settings → Cootje mode** zet je de ingebouwde opdrachten aan of uit en kies je hoe de agent werk verdeelt en welke harnesses je voor uitvoering en beoordeling verkiest. Dat zijn instructies, geen extra rechten.
+
+Een lokale Conversation vormt automatisch een inklapbare groep met haar Subagents in de zijbalk. Elk van die Subagents kan privé met de hoofdthread communiceren, niet met andere Subagents. Onder **Agents** volg je hun werk en lees je de groepsberichten. Rapporten en vervolgopdrachten kunnen betaalde beurten starten. Alleen voor communicatie tussen hoofdthreads moet je via **Join** deelnemen aan het Space-netwerk. **Leave** stopt die communicatie, niet de eigen groep.
 
 ### Agents en worktrees
 

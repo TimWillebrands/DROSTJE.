@@ -210,21 +210,22 @@ impl SurfaceContent {
         cx.notify();
     }
 
+    pub(in crate::ui) fn show_cootje_mode(&mut self, cx: &mut Context<Self>) {
+        self.focus_setting("pstack_enabled");
+        cx.notify();
+    }
+
+    fn focus_setting(&mut self, key: &'static str) {
+        self.settings_id = format!("drostje-settings-{}", uuid::Uuid::new_v4()).into();
+        self.settings_focus = Some(key);
+    }
+
     pub fn set_error(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
         self.error_field = error.downcast_ref::<FieldError>().map(|error| error.key);
         if matches!(self.kind, DialogKind::Settings(_))
             && let Some(key) = self.error_field
         {
-            self.settings_id = format!("drostje-settings-{}", uuid::Uuid::new_v4()).into();
-            self.settings_focus = self
-                .select(key)
-                .map(|select| select.focus_handle(cx))
-                .or_else(|| {
-                    self.fields
-                        .iter()
-                        .find(|field| field.key == key)
-                        .map(|field| field.input.focus_handle(cx))
-                });
+            self.focus_setting(key);
         }
         self.error = Some(format!("{error:#}"));
         cx.notify();

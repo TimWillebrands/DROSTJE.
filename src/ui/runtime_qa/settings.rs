@@ -1,6 +1,55 @@
 use super::*;
 
 #[gpui_kit::test]
+#[ignore = "requires disposable DROSTJE_RUNTIME_FIXTURE; native palette and Settings"]
+async fn cootje_setup_opens_the_settings_page_and_preserves_unsaved_choices(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_fixture(cx, None).await;
+    let window = fixture.window.into();
+    for (query, expected) in [("cootje-setup", "on"), ("cootje setup", "off")] {
+        open_palette(cx, &fixture).await;
+        cx.update_window(window, |_, window, cx| window.input(query, cx))
+            .unwrap();
+        settle_frames(cx, &fixture);
+        cx.simulate_keystrokes(window, "enter");
+        until(cx, "Cootje mode settings", Duration::from_secs(5), |cx| {
+            fixture
+                .workspace
+                .read(cx)
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.read(cx).hosted())
+        })
+        .await;
+        settle_frames(cx, &fixture);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let dialog = fixture.workspace.read(cx).dialog.as_ref().unwrap().read(cx);
+            assert!(window.find("pstack_enabled").visible());
+            assert!(
+                dialog
+                    .select("pstack_enabled")
+                    .unwrap()
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+            assert_eq!(dialog.value("pstack_enabled", cx), expected);
+            if expected == "on" {
+                window.press("enter", cx);
+                window.press("down", cx);
+                window.press("enter", cx);
+            }
+        })
+        .unwrap();
+        settle_frames(cx, &fixture);
+        cx.simulate_keystrokes(window, "escape");
+        settle_frames(cx, &fixture);
+    }
+    quit(cx, &fixture).await;
+}
+
+#[gpui_kit::test]
 #[ignore = "requires disposable DROSTJE_RUNTIME_FIXTURE; Host setup, native pickers and remote failure UI without provider credentials or turns"]
 async fn remote_host_settings_selection_and_failure_are_keyboard_safe(cx: &mut TestAppContext) {
     fn select_hosts_page(cx: &mut TestAppContext, fixture: &Fixture) {

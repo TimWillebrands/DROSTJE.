@@ -179,12 +179,29 @@ impl Selector {
 }
 
 impl Actor {
-    fn member_in_space(&self, thread: Uuid, space: Uuid) -> Result<&Member> {
+    pub(super) fn member_in_space(&self, thread: Uuid, space: Uuid) -> Result<&Member> {
         self.snapshot
             .members
             .iter()
             .find(|member| member.thread == thread && member.space == space)
             .context("Recipient is not a joined member of this Space")
+    }
+
+    fn visible_scope(&self, caller: &Member, message: &NetworkMessage) -> bool {
+        if message.space != caller.space {
+            return false;
+        }
+        match message.group {
+            Some(group) => message.deliveries.first().is_some_and(|delivery| {
+                super::group_between(
+                    &self.peers,
+                    message.sender,
+                    delivery.recipient,
+                    message.space,
+                ) == Some(group)
+            }),
+            None => self.member_in_space(caller.thread, caller.space).is_ok(),
+        }
     }
 
     fn visible_message(&self, caller: &Member, id: Uuid) -> Result<&NetworkMessage> {
@@ -193,7 +210,7 @@ impl Actor {
             .iter()
             .find(|message| {
                 message.id == id
-                    && message.space == caller.space
+                    && self.visible_scope(caller, message)
                     && (message.sender == caller.thread
                         || message
                             .deliveries
@@ -204,7 +221,10 @@ impl Actor {
     }
 
     pub(super) async fn coordinate(&mut self, token: Uuid, action: Action) -> Result<Value> {
-        let caller = self.caller(token)?.clone();
+        let caller = match action {
+            Action::Inbox | Action::History { .. } | Action::Reply { .. } => self.mailbox(token)?,
+            _ => self.caller(token)?.clone(),
+        };
         match action {
             Action::Discover { selector } => {
                 let selector = Selector::parse(&selector)?;
@@ -254,7 +274,7 @@ impl Actor {
                         .any(|delivery| delivery.recipient == caller.thread),
                     "Only a recipient may reply to a message"
                 );
-                let recipient = self.member_in_space(original.sender, caller.space)?.clone();
+                let (_, recipient) = self.direct(token, original.sender)?;
                 let options = MessageOptions {
                     priority,
                     reply_to: Some(original.id),
@@ -270,7 +290,7 @@ impl Actor {
                     .snapshot
                     .messages
                     .iter()
-                    .filter(|message| message.space == caller.space)
+                    .filter(|message| self.visible_scope(&caller, message))
                     .filter_map(|message| {
                         message
                             .deliveries
@@ -302,7 +322,7 @@ impl Actor {
                     .iter()
                     .rev()
                     .filter(|message| {
-                        message.space == caller.space
+                        self.visible_scope(&caller, message)
                             && (message.sender == caller.thread
                                 || message
                                     .deliveries
@@ -351,6 +371,7 @@ impl Actor {
                     for delivery in next
                         .messages
                         .iter_mut()
+                        .filter(|message| message.group.is_none())
                         .flat_map(|message| &mut message.deliveries)
                     {
                         if delivery.recipient == caller.thread
@@ -417,7 +438,7 @@ impl Actor {
     }
 
     fn validate_wait(&self, token: Uuid, timeout_ms: u64) -> Result<()> {
-        let caller = self.caller(token)?;
+        let caller = self.mailbox(token)?;
         ensure!(
             caller.delivery_enabled,
             "Waiting requires an authorized live runtime"
@@ -449,9 +470,11 @@ impl Actor {
                 timeout_ms,
             } => {
                 self.validate_wait(token, timeout_ms)?;
-                let caller = self.caller(token)?.clone();
-                ensure!(recipient != caller.thread, "An agent cannot ask itself");
-                let recipient = self.member_in_space(recipient, caller.space)?.clone();
+                let (caller, recipient) = self.direct(token, recipient)?;
+                ensure!(
+                    recipient.thread != caller.thread,
+                    "An agent cannot ask itself"
+                );
                 let mut options = MessageOptions::new(Priority::Urgent);
                 options.expect_reply = true;
                 let question = self
@@ -462,12 +485,12 @@ impl Actor {
             }
             Action::Wait { event, timeout_ms } => {
                 self.validate_wait(token, timeout_ms)?;
-                let caller = self.caller(token)?;
+                let caller = self.mailbox(token)?;
                 let event = if event == "message" {
                     WaitEvent::Message
                 } else if let Some(id) = event.strip_prefix("reply:") {
                     let id = Uuid::parse_str(id).context("Invalid reply message UUID")?;
-                    let message = self.visible_message(caller, id)?;
+                    let message = self.visible_message(&caller, id)?;
                     ensure!(
                         message.sender == caller.thread,
                         "Wait for replies only to your own messages"
@@ -479,7 +502,7 @@ impl Actor {
                         id != caller.thread,
                         "An agent cannot wait for itself to become idle"
                     );
-                    self.member_in_space(id, caller.space)?;
+                    self.direct(token, id)?;
                     WaitEvent::Idle(id)
                 } else {
                     bail!(
@@ -515,14 +538,14 @@ impl Actor {
     }
 
     async fn wait_result(&mut self, waiter: &Waiter) -> Result<Option<Value>> {
-        let caller = self.caller(waiter.token)?.clone();
+        let caller = self.mailbox(waiter.token)?;
         ensure!(
             caller.delivery_enabled,
             "Runtime authorization was revoked while waiting"
         );
         match waiter.event {
             WaitEvent::Idle(id) => {
-                let target = self.member_in_space(id, caller.space)?;
+                let (_, target) = self.direct(waiter.token, id)?;
                 if target.online && target.status.eq_ignore_ascii_case("idle") {
                     return bounded_response(json!({"event":"idle", "member":target})).map(Some);
                 }
@@ -532,7 +555,7 @@ impl Actor {
                     self.visible_message(&caller, id)?;
                 }
                 let message = self.snapshot.messages.iter().find_map(|message| {
-                    if message.space != caller.space {
+                    if !self.visible_scope(&caller, message) {
                         return None;
                     }
                     let matches = match waiter.event {

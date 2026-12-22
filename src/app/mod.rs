@@ -102,6 +102,7 @@ pub struct AppState {
     pub selected_launch: Option<LaunchId>,
     pub show_archived: bool,
     pub collapsed: HashSet<ProjectId>,
+    pub(crate) collapsed_thread_groups: HashSet<ThreadId>,
     pub repositories: BTreeMap<ProjectId, Result<platform::RepositoryInfo, String>>,
     pub diagnostics: BTreeMap<String, String>,
     pub browser_tools: Option<crate::browser_tools::BrowserToolServer>,
@@ -330,6 +331,11 @@ impl AppState {
         })
         .detach();
         let project_diffs = ProjectDiffs::from_settings(&snapshot.settings);
+        let collapsed_thread_groups = snapshot
+            .settings
+            .get("collapsed_thread_groups")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
         let mut state = Self {
             data_dir,
             store: durable_store,
@@ -343,6 +349,7 @@ impl AppState {
             selected_launch,
             show_archived,
             collapsed: session.collapsed,
+            collapsed_thread_groups,
             repositories,
             diagnostics,
             browser_tools,

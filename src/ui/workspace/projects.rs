@@ -7,7 +7,7 @@ use crate::ui::{
     workspace::{Workspace, activity},
 };
 use crate::{
-    app::AppState,
+    app::{AppState, RowStatus, ThreadActivity, ThreadCondition},
     model::{Project, ProjectId, PullRequestLink, SpaceId, Thread, ThreadId, ThreadKind},
 };
 use gpui_kit::{
@@ -131,61 +131,129 @@ pub enum Row {
     Thread(ThreadId),
 }
 pub fn rows(state: &AppState, query: &str) -> Vec<Row> {
-    visible_rows(
+    outline(state, state.active_space, query).rows
+}
+
+#[derive(Default)]
+pub(super) struct Outline<'a> {
+    pub rows: Vec<Row>,
+    pub groups: HashMap<ThreadId, Vec<&'a Thread>>,
+    pub first_match: Option<Row>,
+}
+
+pub(super) fn outline<'a>(state: &'a AppState, space: SpaceId, query: &str) -> Outline<'a> {
+    let active = space == state.active_space;
+    let session = state.space_session(space);
+    let (collapsed, show_archived, selected) = if active {
+        (&state.collapsed, state.show_archived, state.selected_thread)
+    } else {
+        (
+            session.map_or(&state.collapsed, |session| &session.collapsed),
+            session.is_some_and(|session| session.show_archived),
+            session.and_then(|session| session.selected_thread),
+        )
+    };
+    visible_outline(
         state
             .snapshot
             .projects
             .iter()
-            .filter(|project| state.project_in_active_space(project.id)),
+            .filter(|project| state.project_in_space(project.id, space)),
         state
             .snapshot
             .threads
             .iter()
-            .filter(|thread| state.thread_listed_in(thread, state.active_space)),
-        &state.collapsed,
-        state.show_archived,
+            .filter(|thread| state.thread_listed_in(thread, space)),
+        collapsed,
+        &state.collapsed_thread_groups,
+        selected,
+        show_archived,
         query,
     )
 }
 
-fn visible_rows<'a>(
+fn visible_outline<'a>(
     projects: impl IntoIterator<Item = &'a Project>,
-    threads: impl IntoIterator<Item = &'a Thread> + Clone,
+    threads: impl IntoIterator<Item = &'a Thread>,
     collapsed: &HashSet<ProjectId>,
+    collapsed_groups: &HashSet<ThreadId>,
+    selected: Option<ThreadId>,
     show_archived: bool,
     query: &str,
-) -> Vec<Row> {
+) -> Outline<'a> {
     let query = query.trim().to_lowercase();
-    let mut rows = Vec::new();
+    let mut result = Outline::default();
+    let mut by_project = HashMap::<_, Vec<_>>::new();
+    for thread in threads {
+        if (show_archived || !thread.archived)
+            && (!query.is_empty() || !collapsed.contains(&thread.project_id))
+        {
+            by_project
+                .entry(thread.project_id)
+                .or_default()
+                .push(thread);
+        }
+    }
     for project in projects
         .into_iter()
         .filter(|p| show_archived || !p.archived)
     {
-        let mut threads: Vec<&Thread> = threads
-            .clone()
-            .into_iter()
-            .filter(|t| t.project_id == project.id && (show_archived || !t.archived))
-            .collect();
-        threads.sort_by_key(|t| std::cmp::Reverse(unix_seconds(&t.updated_at)));
-        let threads = threads.into_iter();
-        if query.is_empty() {
-            rows.push(Row::Project(project.id));
-            if !collapsed.contains(&project.id) {
-                rows.extend(threads.map(|t| Row::Thread(t.id)));
-            }
-            continue;
+        let project_matches = query.is_empty() || project.name.to_lowercase().contains(&query);
+        let project_ix = result.rows.len();
+        result.rows.push(Row::Project(project.id));
+        let mut heads = by_project.remove(&project.id).unwrap_or_default();
+        if heads.iter().any(|t| t.subagent.is_some()) {
+            let parents: HashSet<_> = heads
+                .iter()
+                .filter(|t| t.subagent.is_none() && t.kind == ThreadKind::Conversation)
+                .map(|t| t.id)
+                .collect();
+            heads.retain(|thread| {
+                if let Some(link) = &thread.subagent
+                    && parents.contains(&link.parent)
+                {
+                    result.groups.entry(link.parent).or_default().push(*thread);
+                    false
+                } else {
+                    true
+                }
+            });
         }
-        let project_matches = project.name.to_lowercase().contains(&query);
-        let matches: Vec<Row> = threads
-            .filter(|t| project_matches || t.title.to_lowercase().contains(&query))
-            .map(|t| Row::Thread(t.id))
-            .collect();
-        if project_matches || !matches.is_empty() {
-            rows.push(Row::Project(project.id));
-            rows.extend(matches);
+        heads.sort_by_key(|t| std::cmp::Reverse(unix_seconds(&t.updated_at)));
+        for head in heads {
+            let matches = project_matches || head.title.to_lowercase().contains(&query);
+            let children = result.groups.get_mut(&head.id);
+            let heading = Row::Thread(head.id);
+            if matches {
+                result.first_match.get_or_insert(heading);
+                result.rows.push(heading);
+            }
+            let Some(children) = children else {
+                continue;
+            };
+            if !matches {
+                children.retain(|child| child.title.to_lowercase().contains(&query));
+                if children.is_empty() {
+                    continue;
+                }
+                result.rows.push(heading);
+            }
+            children.sort_by_key(|child| &child.created_at);
+            let folded = query.is_empty() && collapsed_groups.contains(&head.id);
+            for child in children {
+                if !folded || selected == Some(child.id) {
+                    let row = Row::Thread(child.id);
+                    result.first_match.get_or_insert(row);
+                    result.rows.push(row);
+                }
+            }
+        }
+        if !project_matches && result.rows.len() == project_ix + 1 {
+            result.rows.pop();
         }
     }
-    rows
+    result.first_match = result.first_match.or_else(|| result.rows.first().copied());
+    result
 }
 
 pub fn unix_seconds(timestamp: &str) -> Option<i64> {
@@ -502,6 +570,28 @@ struct ListRows {
     rows: Vec<Row>,
     projects: HashMap<ProjectId, usize>,
     threads: HashMap<ThreadId, ThreadFacts>,
+    groups: HashMap<ThreadId, GroupFacts>,
+}
+
+struct GroupFacts {
+    count: usize,
+    urgent: Option<&'static str>,
+}
+
+fn child_priority(state: &AppState, child: &Thread) -> Option<(u8, &'static str)> {
+    if state.thread_condition(child) == Some(ThreadCondition::Waiting) {
+        return Some((5, "Waiting"));
+    }
+    match state.subagent_status(child) {
+        RowStatus::Running | RowStatus::Starting => Some((4, "Running")),
+        RowStatus::Failed => Some((3, "Failed")),
+        RowStatus::Unknown => Some((3, "Unknown")),
+        RowStatus::Queued => Some((2, "Queued")),
+        RowStatus::Completed | RowStatus::Stopped => match state.thread_activity(child.id) {
+            ThreadActivity::Unseen { .. } => Some((1, "Unread")),
+            ThreadActivity::Idle | ThreadActivity::Running => None,
+        },
+    }
 }
 
 struct ThreadFacts {
@@ -531,29 +621,33 @@ impl ListRows {
             && self.counts == Self::counts(state)
     }
 
-    fn build(
-        state: &AppState,
-        revision: u64,
-        space: SpaceId,
-        collapsed: &HashSet<ProjectId>,
-        show_archived: bool,
-        query: &str,
-    ) -> Self {
-        let rows = visible_rows(
-            state
-                .snapshot
-                .projects
-                .iter()
-                .filter(|project| state.project_in_space(project.id, space)),
-            state
-                .snapshot
-                .threads
-                .iter()
-                .filter(|thread| state.thread_listed_in(thread, space)),
-            collapsed,
-            show_archived,
-            query,
-        );
+    fn build(state: &AppState, revision: u64, space: SpaceId, query: &str) -> Self {
+        let outline = outline(state, space, query);
+        let rows = outline.rows;
+        let groups = outline
+            .groups
+            .into_iter()
+            .filter(|(_, children)| !children.is_empty())
+            .map(|(id, children)| {
+                let urgent = (query.trim().is_empty()
+                    && state.collapsed_thread_groups.contains(&id))
+                .then(|| {
+                    children
+                        .iter()
+                        .filter_map(|child| child_priority(state, child))
+                        .max_by_key(|(priority, _)| *priority)
+                        .map(|(_, label)| label)
+                })
+                .flatten();
+                (
+                    id,
+                    GroupFacts {
+                        count: children.len(),
+                        urgent,
+                    },
+                )
+            })
+            .collect();
         let projects = state
             .snapshot
             .projects
@@ -584,6 +678,7 @@ impl ListRows {
             rows,
             projects,
             threads,
+            groups,
         }
     }
 }
@@ -642,7 +737,16 @@ impl ThreadFacts {
             tooltip: tooltip.into(),
             status: state
                 .thread_condition(thread)
-                .map(|condition| (condition.label(), condition.is_problem())),
+                .map(|condition| (condition.label(), condition.is_problem()))
+                .or_else(|| {
+                    thread.subagent.as_ref().map(|_| {
+                        let status = state.subagent_status(thread);
+                        (
+                            status.as_str(),
+                            matches!(status, RowStatus::Failed | RowStatus::Unknown),
+                        )
+                    })
+                }),
             branch: branch.map(Into::into),
             reference: tracker_reference(thread.pull_request.as_ref(), work_item).map(Into::into),
             untouched: state.is_untouched(thread),
@@ -744,16 +848,7 @@ fn render_list(
         .when_some(scroll, |list, scroll| list.track_scroll(scroll));
     let cached = cache.0.get(
         |rows| rows.matches(revision, space, query, state),
-        || {
-            ListRows::build(
-                state,
-                revision,
-                space,
-                collapsed_projects,
-                show_archived,
-                query,
-            )
-        },
+        || ListRows::build(state, revision, space, query),
     );
     let rows = &cached.rows;
     let mut first_project = true;
@@ -983,6 +1078,10 @@ fn render_list(
                     ThreadKind::Conversation => harness_icon(&thread.harness),
                     ThreadKind::Factory => Icon::new(IconName::Cpu),
                 };
+                let nested = thread
+                    .subagent
+                    .as_ref()
+                    .is_some_and(|link| cached.groups.contains_key(&link.parent));
                 let tooltip = facts.tooltip.clone();
                 let status = facts.status;
                 let branch = facts.branch.clone();
@@ -995,13 +1094,72 @@ fn render_list(
                     .text_xs()
                     .text_color(theme.muted_foreground);
                 let mut first_detail = true;
+                if let Some(group) = cached.groups.get(&id) {
+                    let count = match group.count {
+                        1 => "1 Subagent".to_owned(),
+                        count => format!("{count} Subagents"),
+                    };
+                    if query.trim().is_empty() {
+                        let collapsed = state.collapsed_thread_groups.contains(&id);
+                        let toggle_owner = owner.clone();
+                        let tooltip = if collapsed {
+                            format!("Expand group: {count}")
+                        } else {
+                            format!("Collapse group: {count}")
+                        };
+                        details =
+                            details.child(
+                                Button::new(SharedString::from(format!("thread-group-{id}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .cursor_default()
+                                    .icon(if collapsed {
+                                        IconName::ChevronRight
+                                    } else {
+                                        IconName::ChevronDown
+                                    })
+                                    .label(group.urgent.map_or_else(
+                                        || SharedString::from(count),
+                                        SharedString::from,
+                                    ))
+                                    .tooltip_with_action(
+                                        tooltip,
+                                        if collapsed {
+                                            &ExpandProject as &dyn Action
+                                        } else {
+                                            &CollapseProject
+                                        },
+                                        Some("ProjectsList"),
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        let _ = toggle_owner.update(cx, |workspace, cx| {
+                                            workspace.cursor = Some(row);
+                                            let focus = workspace.projects.read(cx).focus.clone();
+                                            focus.focus(window, cx);
+                                        });
+                                        let action: Box<dyn Action> = if collapsed {
+                                            Box::new(ExpandProject)
+                                        } else {
+                                            Box::new(CollapseProject)
+                                        };
+                                        window.dispatch_action(action, cx);
+                                    }),
+                            );
+                    } else {
+                        details = details.child(count);
+                    }
+                    first_detail = false;
+                }
                 if let Some((label, failed)) = status {
-                    details = details.child(
-                        div()
-                            .flex_shrink_0()
-                            .when(failed, |view| view.text_color(theme.danger))
-                            .child(label),
-                    );
+                    details = details
+                        .when(!first_detail, |view| view.child(separator()))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .when(failed, |view| view.text_color(theme.danger))
+                                .child(label),
+                        );
                     first_detail = false;
                 }
                 if let Some(branch) = branch {
@@ -1052,6 +1210,7 @@ fn render_list(
                 list = list.child(
                     ListItem::new(SharedString::from(format!("thread-{id}")))
                         .px_2()
+                        .when(nested, |item| item.pl_8())
                         .py_1()
                         .text_sm()
                         .text_color(theme.sidebar_foreground)
@@ -1605,8 +1764,8 @@ pub(in crate::ui) fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{Row, relative_age, visible_rows};
-    use crate::model::{Project, ProjectDefaults, Thread, ThreadKind};
+    use super::{Row, relative_age, visible_outline};
+    use crate::model::{Project, ProjectDefaults, SubagentLink, Thread, ThreadKind};
     use std::collections::HashSet;
     use uuid::Uuid;
 
@@ -1646,6 +1805,101 @@ mod tests {
             created_at: "2026-09-16T12:00:00Z".into(),
             updated_at: "2026-09-16T12:00:00Z".into(),
         }
+    }
+
+    fn visible_rows(
+        projects: &[Project],
+        threads: &[Thread],
+        collapsed: &HashSet<Uuid>,
+        show_archived: bool,
+        query: &str,
+    ) -> Vec<Row> {
+        visible_outline(
+            projects,
+            threads,
+            collapsed,
+            &HashSet::new(),
+            None,
+            show_archived,
+            query,
+        )
+        .rows
+    }
+
+    fn child(project: &Project, parent: Uuid, title: &str) -> Thread {
+        let mut child = thread(project, title, false);
+        child.subagent = Some(SubagentLink {
+            parent,
+            request_id: title.into(),
+            turn: None,
+        });
+        child
+    }
+
+    #[test]
+    fn thread_groups_keep_the_parent_position_and_reveal_selected_and_matching_children() {
+        let project = project("Editor");
+        let parent = thread(&project, "Parser", false);
+        let mut older = child(&project, parent.id, "Review");
+        older.created_at = "2026-09-10T12:00:00Z".into();
+        older.updated_at = "2026-09-21T12:00:00Z".into();
+        let newer = child(&project, parent.id, "Tests");
+        let mut other = thread(&project, "Release", false);
+        other.updated_at = "2026-09-20T12:00:00Z".into();
+        let p = Row::Project(project.id);
+        let h = Row::Thread(parent.id);
+        let a = Row::Thread(older.id);
+        let b = Row::Thread(newer.id);
+        let r = Row::Thread(other.id);
+        let selected = newer.id;
+        let folded = HashSet::from([parent.id]);
+        let projects = [project];
+        let threads = [newer, parent, other, older];
+        let list = |groups: &HashSet<Uuid>, selected, query: &str| {
+            visible_outline(
+                &projects,
+                &threads,
+                &HashSet::new(),
+                groups,
+                selected,
+                false,
+                query,
+            )
+        };
+        assert_eq!(list(&HashSet::new(), None, "").rows, [p, r, h, a, b]);
+        assert_eq!(list(&folded, None, "").rows, [p, r, h]);
+        assert_eq!(list(&folded, Some(selected), "").rows, [p, r, h, b]);
+        let results = list(&folded, Some(selected), "review");
+        assert_eq!(results.rows, [p, h, a]);
+        assert_eq!(results.first_match, Some(a));
+        assert_eq!(list(&folded, None, "parser").rows, [p, h, a, b]);
+    }
+
+    #[test]
+    fn thread_groups_never_hide_orphans_or_leak_archived_threads() {
+        let project = project("Editor");
+        let parent = thread(&project, "Parser", true);
+        let live = child(&project, parent.id, "Review");
+        let mut archived = child(&project, parent.id, "Tests");
+        archived.archived = true;
+        let orphan = child(&project, Uuid::new_v4(), "Other");
+        let p = Row::Project(project.id);
+        let h = Row::Thread(parent.id);
+        let a = Row::Thread(live.id);
+        let b = Row::Thread(archived.id);
+        let o = Row::Thread(orphan.id);
+        let projects = [project];
+        let threads = [parent, live, archived, orphan];
+        let open = HashSet::new();
+        assert_eq!(
+            visible_rows(&projects, &threads, &open, false, ""),
+            [p, a, o]
+        );
+        assert_eq!(
+            visible_rows(&projects, &threads, &open, true, ""),
+            [p, h, a, b, o]
+        );
+        assert!(visible_rows(&projects, &threads, &open, false, "tests").is_empty());
     }
 
     #[test]

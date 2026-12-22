@@ -83,7 +83,7 @@ pub struct SurfaceContent {
     commit: Option<CommitDraft>,
     surface_id: Uuid,
     settings_id: SharedString,
-    settings_focus: Option<FocusHandle>,
+    settings_focus: Option<&'static str>,
     hosted: bool,
     owner: WeakEntity<Workspace>,
     state: Entity<AppState>,
@@ -394,7 +394,18 @@ impl SurfaceContent {
 impl Render for SurfaceContent {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let surface = cx.entity().downgrade();
-        if let Some(focus) = self.settings_focus.take() {
+        let body = self.body(self.state.read(cx), &surface, cx);
+        if let Some(key) = self.settings_focus.take()
+            && let Some(focus) = self
+                .select(key)
+                .map(|select| select.focus_handle(cx))
+                .or_else(|| {
+                    self.fields
+                        .iter()
+                        .find(|field| field.key == key)
+                        .map(|field| field.input.focus_handle(cx))
+                })
+        {
             let dialog = surface.clone();
             window.on_next_frame(move |window, cx| {
                 if dialog
@@ -407,7 +418,6 @@ impl Render for SurfaceContent {
         }
         let owner = self.owner.clone();
         let id = self.surface_id;
-        let body = self.body(self.state.read(cx), &surface, cx);
         let body = if matches!(self.kind, DialogKind::Commit(_)) {
             div()
                 .id("commit-fields")

@@ -1,7 +1,7 @@
 use super::tabs::{NO_OTHER_TABS, NO_TAB_TO_CLOSE};
 use crate::{
     app::{AppState, Bootstrap},
-    model::{Project, ProjectDefaults, ThreadId, ThreadKind},
+    model::{Project, ProjectDefaults, SubagentLink, ThreadId, ThreadKind},
     store::Store,
     ui::{
         commands::{self, Command},
@@ -114,6 +114,64 @@ fn reason(cx: &mut TestAppContext, f: &Fixture, command: Command) -> Option<Stri
 
 fn tab(id: ThreadId) -> String {
     format!("thread-tab-{id}")
+}
+
+#[gpui_kit::test]
+fn thread_groups_fold_by_keyboard_and_mouse_and_open_search_results(cx: &mut TestAppContext) {
+    let f = open(cx);
+    let parent = conversation(cx, &f, "Parser");
+    let review = ThreadId::new_v4();
+    let tests = ThreadId::new_v4();
+    f.state.update(cx, |state, cx| {
+        for (id, title) in [(review, "Review"), (tests, "Tests")] {
+            let mut child = state.thread().unwrap().clone();
+            child.id = id;
+            child.title = title.into();
+            child.subagent = Some(SubagentLink {
+                parent,
+                request_id: child.title.clone(),
+                turn: None,
+            });
+            state.insert_test_subagent(child);
+        }
+        state.select_thread(parent);
+        cx.notify();
+    });
+    cx.update_window(f.window, |_, window, _| window.activate_window())
+        .unwrap();
+    frames(cx, &f);
+    let visible = |cx: &mut TestAppContext, id: ThreadId| {
+        cx.update_window(f.window, |_, window, _| {
+            window.try_find(format!("thread-{id}")).is_some()
+        })
+        .unwrap()
+    };
+    cx.simulate_keystrokes(f.window, "secondary-1 h");
+    frames(cx, &f);
+    assert!(visible(cx, parent));
+    assert!(!visible(cx, review));
+    assert!(!visible(cx, tests));
+    cx.simulate_keystrokes(f.window, "right");
+    frames(cx, &f);
+    assert!(visible(cx, review));
+    assert!(visible(cx, tests));
+    cx.update_window(f.window, |_, window, cx| {
+        window.click(format!("thread-group-{parent}"), cx)
+    })
+    .unwrap();
+    frames(cx, &f);
+    assert!(!visible(cx, review));
+    cx.simulate_keystrokes(f.window, "/");
+    frames(cx, &f);
+    cx.simulate_keystrokes(f.window, "r e v i e w");
+    frames(cx, &f);
+    assert!(visible(cx, parent));
+    assert!(visible(cx, review));
+    assert!(!visible(cx, tests));
+    cx.simulate_keystrokes(f.window, "enter enter");
+    frames(cx, &f);
+    assert_eq!(cx.read(|cx| f.state.read(cx).selected_thread), Some(review));
+    assert_eq!(open_tabs(cx, &f), [parent, review]);
 }
 
 #[gpui_kit::test]

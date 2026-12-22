@@ -2,7 +2,7 @@ pub(super) const SKILLS: &[(&str, &str, &str)] = &[
     (
         "",
         "Choose an engineering workflow for this task",
-        "Choose by the requested outcome, not keywords. Use only the steps that apply. For substantial work, name the route and make a short checklist with an observable finish condition and what must stay unchanged. Combine routes when needed; a question, diagnosis, plan or review alone is read-only.\n\
+        "Choose by the requested outcome, not keywords. Use only the steps that apply. For substantial work, make a short checklist with an observable finish condition and what must stay unchanged. Combine routes when needed; a question, diagnosis, plan or review alone is read-only.\n\
          Understand and diagnose:\n\
          - Investigation: follow one concrete input from entry to effect and cite the controlling branches. For intent, trace decisions through history; distinguish evidence from inference.\n\
          - Runtime forensics: correlate a live symptom with a bounded observation and an unaffected interval. Trace the first divergence to its owner. Stop at diagnosis.\n\

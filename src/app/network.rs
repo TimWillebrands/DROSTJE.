@@ -18,6 +18,8 @@ pub struct NetworkState {
 struct RuntimeDelivery {
     generation: Uuid,
     enabled: bool,
+    group_enabled: bool,
+    group_attempt: Option<Uuid>,
     activation: Option<Uuid>,
     claiming: bool,
     lease: Option<DeliveryLease>,
@@ -33,6 +35,8 @@ impl RuntimeDelivery {
         Self {
             generation,
             enabled: false,
+            group_enabled: false,
+            group_attempt: None,
             activation: None,
             claiming: false,
             lease: None,
@@ -42,6 +46,8 @@ impl RuntimeDelivery {
     }
     fn pause(&mut self) {
         self.enabled = false;
+        self.group_enabled = false;
+        self.group_attempt = None;
         self.activation = None;
         self.lease = None;
     }
@@ -409,13 +415,19 @@ impl AppState {
     }
 
     pub(super) fn authorize_network_user_turn(&mut self, thread: ThreadId) {
-        if !self
+        let automatic = self
             .network
             .snapshot
             .members
             .iter()
-            .any(|member| member.thread == thread && member.automatic)
-        {
+            .any(|member| member.thread == thread && member.automatic);
+        let grouped = self.snapshot.threads.iter().any(|candidate| {
+            candidate
+                .subagent
+                .as_ref()
+                .is_some_and(|link| candidate.id == thread || link.parent == thread)
+        });
+        if !automatic && !grouped {
             return;
         }
         let Some(generation) = self
@@ -425,7 +437,11 @@ impl AppState {
         else {
             return;
         };
-        self.runtime_network(thread, generation).enabled = true;
+        let runtime = self.runtime_network(thread, generation);
+        runtime.group_enabled = grouped;
+        if automatic {
+            runtime.enabled = true;
+        }
         self.sync_network();
     }
 
@@ -474,6 +490,8 @@ impl AppState {
                 };
                 Some(Peer {
                     thread: thread.id,
+                    parent: thread.subagent.as_ref().map(|link| link.parent),
+                    group_enabled: self.group_delivery_enabled(thread.id),
                     space,
                     title: thread.title.clone(),
                     project: project.name.clone(),
@@ -583,30 +601,36 @@ impl AppState {
                         .is_none_or(|worktree| worktree.is_live())
             })
     }
-    pub fn network_delivery_enabled(&self, thread: ThreadId) -> bool {
+    fn delivery_runtime(&self, thread: ThreadId) -> Option<&RuntimeDelivery> {
         if self.shutting_down
             || self.storage_error.is_some()
             || self.network.snapshot.error.is_some()
             || !self.network_attended(thread)
             || !self.network_context_eligible(thread)
         {
-            return false;
+            return None;
         }
-        let Some(session) = self.conversations.get(&thread) else {
-            return false;
-        };
-        session.peer_delivery
-            && !matches!(
-                session.state,
-                ConversationState::Disconnected
-                    | ConversationState::Failed
-                    | ConversationState::Interrupting
-            )
-            && self
-                .network
-                .runtimes
-                .get(&thread)
-                .is_some_and(|runtime| runtime.generation == session.generation && runtime.enabled)
+        let session = self.conversations.get(&thread)?;
+        self.network.runtimes.get(&thread).filter(|runtime| {
+            runtime.generation == session.generation
+                && session.peer_delivery
+                && !matches!(
+                    session.state,
+                    ConversationState::Disconnected
+                        | ConversationState::Failed
+                        | ConversationState::Interrupting
+                )
+        })
+    }
+
+    fn group_delivery_enabled(&self, thread: ThreadId) -> bool {
+        self.delivery_runtime(thread)
+            .is_some_and(|runtime| runtime.group_enabled)
+    }
+
+    pub fn network_delivery_enabled(&self, thread: ThreadId) -> bool {
+        self.delivery_runtime(thread)
+            .is_some_and(|runtime| runtime.enabled)
             && self.network.snapshot.members.iter().any(|member| {
                 member.thread == thread
                     && member.automatic
@@ -625,7 +649,7 @@ impl AppState {
         })
     }
     fn network_can_receive(&self, thread: ThreadId) -> bool {
-        self.network_delivery_enabled(thread)
+        (self.group_delivery_enabled(thread) || self.network_delivery_enabled(thread))
             && !self.artifact_delivery_in_flight(thread)
             && self.conversations.get(&thread).is_some_and(|session| {
                 session.persisted
@@ -724,6 +748,13 @@ impl AppState {
     }
 
     pub fn network_membership_reason(&self, thread: ThreadId) -> Option<String> {
+        if self.network.pending.contains(&thread) {
+            return Some("Network membership is being saved".into());
+        }
+        self.group_start_reason(thread)
+    }
+
+    pub(super) fn group_start_reason(&self, thread: ThreadId) -> Option<String> {
         if self.network.requests.is_none() {
             return Some(
                 self.network
@@ -740,9 +771,6 @@ impl AppState {
         if let Some(reason) = self.space_mutation_reason() {
             return Some(reason);
         }
-        if self.network.pending.contains(&thread) {
-            return Some("Network membership is being saved".into());
-        }
         let Some(candidate) = self
             .snapshot
             .threads
@@ -753,6 +781,11 @@ impl AppState {
         };
         if candidate.kind != ThreadKind::Conversation {
             return Some("Select a Conversation first".into());
+        }
+        if candidate.subagent.is_some() {
+            return Some(
+                "Subagents communicate privately with their parent, not the Space network".into(),
+            );
         }
         (candidate.archived
             || self
@@ -820,7 +853,17 @@ impl AppState {
                     (generation, activation)
                 })
         } else {
-            self.pause_network_delivery(thread);
+            if let Some(runtime) = self.network.runtimes.get_mut(&thread) {
+                runtime.enabled = false;
+                runtime.activation = None;
+                if runtime
+                    .lease
+                    .as_ref()
+                    .is_some_and(|lease| Some(lease.attempt) != runtime.group_attempt)
+                {
+                    runtime.lease = None;
+                }
+            }
             None
         };
         let request = Request::Membership {
@@ -845,35 +888,27 @@ impl AppState {
         cx.emit(PresentationChange::Thread(thread));
     }
 
-    pub(super) fn join_subagent(&mut self, child: ThreadId) -> std::result::Result<(), String> {
-        if let Some(reason) = self.network_membership_reason(child) {
-            return Err(reason);
-        }
-        let activation = self
+    pub(super) fn start_group_delivery(&mut self, parent: ThreadId) {
+        if let Some(generation) = self
             .conversations
-            .get(&child)
+            .get(&parent)
             .map(|session| session.generation)
-            .map(|generation| {
-                let activation = Uuid::new_v4();
-                self.runtime_network(child, generation).activation = Some(activation);
-                (generation, activation)
-            });
-        let request = Request::Membership {
-            peers: self.network_peers(),
-            thread: child,
-            joined: true,
-            activation,
-        };
-        let requests = self
-            .network
-            .requests
-            .as_ref()
-            .ok_or_else(|| "Network is unavailable".to_owned())?;
-        requests
-            .try_send(request)
-            .map_err(|error| format!("Network membership could not be queued: {error}"))?;
-        self.network.pending.insert(child);
-        Ok(())
+        {
+            self.runtime_network(parent, generation).group_enabled = true;
+            self.sync_network();
+        }
+    }
+
+    fn accepts_message(&self, thread: ThreadId, message: &NetworkMessage) -> bool {
+        if message.group.is_some() {
+            self.group_delivery_enabled(thread)
+        } else {
+            self.network_delivery_enabled(thread)
+                && self.network.snapshot.members.iter().any(|member| {
+                    member.thread == thread
+                        && member.inbound == crate::network::InboundPolicy::Accept
+                })
+        }
     }
 
     pub(super) fn send_subagent_report(
@@ -916,14 +951,22 @@ impl AppState {
             .iter()
             .flat_map(|message| {
                 message.deliveries.iter().filter(|delivery| {
-                    self.network.snapshot.members.iter().any(|member| {
-                        member.thread == delivery.recipient
-                            && member.inbound == crate::network::InboundPolicy::Accept
-                            && message.priority.can_push(&member.status)
-                    })
+                    delivery.state == DeliveryState::Queued
+                        && self.accepts_message(delivery.recipient, message)
+                        && self
+                            .conversations
+                            .get(&delivery.recipient)
+                            .is_some_and(|session| {
+                                message.priority.can_push(
+                                    if session.state == ConversationState::Ready {
+                                        "Idle"
+                                    } else {
+                                        "Working"
+                                    },
+                                )
+                            })
                 })
             })
-            .filter(|delivery| matches!(delivery.state, DeliveryState::Queued))
             .map(|delivery| delivery.recipient)
             .collect();
         for thread in recipients {
@@ -986,7 +1029,10 @@ impl AppState {
                 return;
             }
         };
-        if !self.network_delivery_enabled(thread)
+        if batch
+            .messages
+            .iter()
+            .any(|message| !self.accepts_message(thread, message))
             || !self
                 .conversations
                 .get(&thread)
@@ -998,9 +1044,6 @@ impl AppState {
             );
             return;
         }
-        let accepts = self.network.snapshot.members.iter().any(|member| {
-            member.thread == thread && member.inbound == crate::network::InboundPolicy::Accept
-        });
         let status = if self
             .conversations
             .get(&thread)
@@ -1011,7 +1054,6 @@ impl AppState {
             "Working"
         };
         if !self.network_can_receive(thread)
-            || !accepts
             || batch
                 .messages
                 .iter()
@@ -1033,9 +1075,14 @@ impl AppState {
         };
         let (admission, cancelled) = async_channel::bounded(1);
         let attempt = batch.attempt;
+        let private = batch
+            .messages
+            .first()
+            .is_some_and(|message| message.group.is_some());
         let messages = batch.messages.into_iter().map(peer_message).collect();
         let idle = !self.active_threads.contains(&thread);
         let runtime = self.runtime_network(thread, generation);
+        runtime.group_attempt = private.then_some(attempt);
         runtime.lease = Some(DeliveryLease {
             attempt,
             _admission: admission,
@@ -1180,7 +1227,17 @@ impl AppState {
         else {
             return;
         };
-        if !self.network_delivery_enabled(thread) {
+        let private = self
+            .network
+            .runtimes
+            .get(&thread)
+            .is_some_and(|runtime| runtime.group_attempt == Some(request_id));
+        let authorized = if private {
+            self.group_delivery_enabled(thread)
+        } else {
+            self.network_delivery_enabled(thread)
+        };
+        if !authorized {
             self.send_command(thread, ConversationCommand::Interrupt);
             self.clear_network_preparing(thread, request_id);
             return;

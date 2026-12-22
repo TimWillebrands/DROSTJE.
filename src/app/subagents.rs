@@ -20,7 +20,6 @@ const ENDED_WITHOUT_OUTCOME: &str = "The harness ended the turn without reportin
 const MAX_START_FAILURE_CHARS: usize = 2000;
 const SPAWN_CANCELLED_BY_PARENT_STOP: &str =
     "The parent was interrupted before the Subagent's worktree was ready; nothing was started";
-const NEEDS_AUTOMATIC_DELIVERY: &str = "Join the Space network and allow automatic delivery before starting Subagents; their reports arrive as network messages";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowStatus {
@@ -88,12 +87,7 @@ impl SubagentRow {
     }
 }
 
-pub(super) fn row(
-    thread: &Thread,
-    session: Option<&ConversationSession>,
-    active: bool,
-    worktree: Option<&Worktree>,
-) -> SubagentRow {
+fn row_status(thread: &Thread, session: Option<&ConversationSession>, active: bool) -> RowStatus {
     let link = thread.subagent.as_ref();
     let turn = link.and_then(|link| link.turn.as_ref());
     let dispatching = !thread.queued.is_empty()
@@ -104,7 +98,7 @@ pub(super) fn row(
                     ConversationState::Disconnected | ConversationState::Failed
                 )
         });
-    let status = if active || session.is_some_and(|session| session.preparing) {
+    if active || session.is_some_and(|session| session.preparing) {
         RowStatus::Running
     } else if dispatching {
         RowStatus::Starting
@@ -117,7 +111,18 @@ pub(super) fn row(
             Some(Some(SubagentOutcome::Stopped)) => RowStatus::Stopped,
             Some(Some(SubagentOutcome::Failed)) => RowStatus::Failed,
         }
-    };
+    }
+}
+
+pub(super) fn row(
+    thread: &Thread,
+    session: Option<&ConversationSession>,
+    active: bool,
+    worktree: Option<&Worktree>,
+) -> SubagentRow {
+    let link = thread.subagent.as_ref();
+    let turn = link.and_then(|link| link.turn.as_ref());
+    let status = row_status(thread, session, active);
     SubagentRow {
         thread: thread.id,
         request_id: link.map(|link| link.request_id.clone()).unwrap_or_default(),
@@ -395,6 +400,14 @@ impl AppState {
         rows
     }
 
+    pub(crate) fn subagent_status(&self, thread: &Thread) -> RowStatus {
+        row_status(
+            thread,
+            self.conversations.get(&thread.id),
+            self.active_threads.contains(&thread.id),
+        )
+    }
+
     fn subagent_row(&self, thread: &Thread) -> SubagentRow {
         let worktree = self
             .thread_worktree(thread)
@@ -412,7 +425,7 @@ impl AppState {
             .threads
             .iter()
             .find(|thread| thread.id == child && thread.subagent.is_some())
-            .is_some_and(|thread| self.subagent_row(thread).status.running())
+            .is_some_and(|thread| self.subagent_status(thread).running())
     }
 
     pub fn running_subagents(&self, parent: ThreadId) -> Vec<ThreadId> {
@@ -684,15 +697,7 @@ impl AppState {
         if self.thread_space(parent.id).is_none() {
             return Some("This Conversation belongs to no Space".into());
         }
-        if let Some(reason) = self.network_membership_reason(parent.id) {
-            return Some(reason);
-        }
-        let automatic = self.network.snapshot.members.iter().any(|member| {
-            member.thread == parent.id
-                && member.automatic
-                && self.thread_in_space(parent.id, member.space)
-        });
-        (!automatic).then(|| NEEDS_AUTOMATIC_DELIVERY.into())
+        self.group_start_reason(parent.id)
     }
 
     fn spawn_subagent(&mut self, parent: ThreadId, spawn: Spawn, reply: ToolReply) {
@@ -749,7 +754,7 @@ impl AppState {
                     .threads
                     .iter()
                     .find(|thread| thread.id == child)
-                    .map(|thread| self.subagent_row(thread).status);
+                    .map(|thread| self.subagent_status(thread));
                 let _ = reply.send(Ok(json!({
                     "child": child,
                     "status": status.map(RowStatus::as_str),
@@ -881,12 +886,7 @@ impl AppState {
         if let Some(session) = self.conversations.get_mut(&id) {
             session.auto_dispatch = true;
         }
-        if let Err(error) = self.join_subagent(id) {
-            self.notice(
-                NoticeLevel::Warning,
-                format!("The Subagent could not join the Space network: {error}"),
-            );
-        }
+        self.start_group_delivery(parent.id);
         let worktree = worktree_id
             .and_then(|worktree| self.worktree(worktree))
             .filter(|worktree| worktree.created_by == id)
