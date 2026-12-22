@@ -300,6 +300,12 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &ToggleChangesLayout, w, cx| {
             this.execute(Command::ToggleChangesLayout, w, cx)
         }))
+        .on_action(cx.listener(|this, _: &IncreaseDiffContext, w, cx| {
+            this.execute(Command::IncreaseDiffContext, w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &DecreaseDiffContext, w, cx| {
+            this.execute(Command::DecreaseDiffContext, w, cx)
+        }))
         .on_action(cx.listener(|this, action: &ToggleChangeReviewed, _, cx| {
             this.toggle_change_reviewed(action, cx);
         }))

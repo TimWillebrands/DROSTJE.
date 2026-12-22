@@ -20,6 +20,8 @@ pub struct ProjectDiffState {
 }
 
 const REVIEWED_CHANGES: &str = "reviewed_changes";
+const DIFF_CONTEXT: &str = "diff_context";
+const DEFAULT_DIFF_CONTEXT: usize = 3;
 
 impl ProjectDiffs {
     pub(super) fn from_settings(settings: &BTreeMap<String, Value>) -> Self {
@@ -68,6 +70,29 @@ impl AppState {
     fn save_reviewed_changes(&mut self) {
         if let Ok(value) = serde_json::to_value(&self.project_diffs.reviewed) {
             self.set_setting(REVIEWED_CHANGES, value);
+        }
+    }
+
+    pub fn diff_context(&self) -> usize {
+        self.snapshot
+            .settings
+            .get(DIFF_CONTEXT)
+            .and_then(|value| value.as_u64())
+            .map(|lines| lines as usize)
+            .unwrap_or(DEFAULT_DIFF_CONTEXT)
+    }
+
+    pub fn set_diff_context(&mut self, lines: usize, cx: &mut Context<Self>) {
+        if self.diff_context() == lines {
+            return;
+        }
+        self.set_setting(DIFF_CONTEXT, json!(lines));
+        let trees: Vec<_> = self.project_diffs.trees.keys().copied().collect();
+        for tree in trees {
+            if let Some(diff) = self.project_diffs.trees.get_mut(&tree) {
+                diff.invalidate_in_flight_read();
+            }
+            self.refresh_project_diff(tree, true, cx);
         }
     }
 
@@ -168,6 +193,10 @@ impl ProjectDiffState {
         }
         self.interested = interested;
         visible && (!was_visible || root_changed)
+    }
+
+    fn invalidate_in_flight_read(&mut self) {
+        self.generation = Uuid::new_v4();
     }
 
     fn begin_refresh(&mut self, explicit: bool) -> (Option<(Uuid, PathBuf)>, bool) {
@@ -445,6 +474,7 @@ impl AppState {
         if self.shutting_down {
             return;
         }
+        let context = self.diff_context();
         let Some(diff) = self.project_diffs.trees.get_mut(&id) else {
             return;
         };
@@ -463,7 +493,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let read = smol::unblock(move || {
                 read_with_fingerprint(
-                    platform::working_tree_diff_cached(&root, previous)
+                    platform::working_tree_diff_cached(&root, context, previous)
                         .map_err(|error| format!("{error:#}")),
                 )
             })
@@ -686,6 +716,21 @@ mod tests {
             base,
             "an error is never the diff"
         );
+    }
+
+    #[test]
+    fn a_read_started_before_a_context_change_is_dropped_and_repeated() {
+        let mut diff = visible_diff();
+        let (stale, _) = diff.begin_refresh(true).0.unwrap();
+        diff.invalidate_in_flight_read();
+        assert!(diff.begin_refresh(true).0.is_none(), "one read at a time");
+        let completion = diff.complete(stale, read(Ok(Default::default()))).unwrap();
+        assert!(completion.refresh_again && diff.loading);
+        assert!(diff.result.is_none(), "the old context is never shown");
+        let (fresh, _) = diff.begin_refresh(true).0.unwrap();
+        let completion = diff.complete(fresh, read(Ok(Default::default()))).unwrap();
+        assert!(!completion.refresh_again && !diff.loading);
+        assert!(diff.result.is_some());
     }
 
     #[test]

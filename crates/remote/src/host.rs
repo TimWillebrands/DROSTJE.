@@ -1282,7 +1282,7 @@ impl Host {
     fn read_diff(&self, thread: Uuid, path: Option<&str>) -> Result<Value> {
         let root = self.root(thread)?;
         let selection = path.map(|path| confined_path(&root, path)).transpose()?;
-        let mut diff = platform::working_tree_patch(&root)?;
+        let mut diff = platform::working_tree_patch(&root, platform::DEFAULT_DIFF_CONTEXT)?;
         if let Some(path) = selection.filter(|path| path != &root) {
             let relative = path
                 .strip_prefix(&root)?

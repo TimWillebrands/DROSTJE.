@@ -503,6 +503,19 @@ impl Workspace {
                 }
                 None
             }
+            Command::IncreaseDiffContext | Command::DecreaseDiffContext => {
+                self.state.update(cx, |state, cx| {
+                    let context = if command == Command::IncreaseDiffContext {
+                        state.diff_context().saturating_add(1)
+                    } else {
+                        state.diff_context().saturating_sub(1)
+                    }
+                    .clamp(MIN_DIFF_CONTEXT, MAX_DIFF_CONTEXT);
+                    state.set_diff_context(context, cx);
+                    cx.notify();
+                });
+                None
+            }
             Command::ToggleReview => {
                 if let Some(id) = self.state.read(cx).conversation_thread().map(|t| t.id) {
                     self.toggle_sidebar_tab(id, SidebarTab::Review, window, cx);

@@ -309,13 +309,15 @@ pub struct WorkingTreePatch {
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;
 const MAX_UNTRACKED_FILE_BYTES: usize = 128 * 1024;
+pub const DEFAULT_DIFF_CONTEXT: usize = 3;
 
 pub fn working_tree_diff(root: &Path) -> Result<RepositoryDiff> {
-    working_tree_diff_cached(root, None)
+    working_tree_diff_cached(root, DEFAULT_DIFF_CONTEXT, None)
 }
 
 pub fn working_tree_diff_cached(
     root: &Path,
+    context_lines: usize,
     previous: Option<RepositoryDiff>,
 ) -> Result<RepositoryDiff> {
     let WorkingTreePatch {
@@ -325,7 +327,7 @@ pub fn working_tree_diff_cached(
         additions,
         deletions,
         truncated,
-    } = working_tree_patch(root)?;
+    } = working_tree_patch(root, context_lines)?;
     let rows = previous
         .filter(|previous| previous.patch == patch)
         .map_or_else(
@@ -343,7 +345,8 @@ pub fn working_tree_diff_cached(
     })
 }
 
-pub fn working_tree_patch(root: &Path) -> Result<WorkingTreePatch> {
+pub fn working_tree_patch(root: &Path, context_lines: usize) -> Result<WorkingTreePatch> {
+    let unified = format!("--unified={context_lines}");
     let (status, status_truncated) = git_bounded(
         root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -362,7 +365,7 @@ pub fn working_tree_patch(root: &Path) -> Result<WorkingTreePatch> {
             "--full-index",
             "--no-textconv",
             "--no-color",
-            "--unified=3",
+            unified.as_str(),
             "HEAD",
             "--",
         ],
@@ -383,7 +386,7 @@ pub fn working_tree_patch(root: &Path) -> Result<WorkingTreePatch> {
                     "--full-index",
                     "--no-textconv",
                     "--no-color",
-                    "--unified=3",
+                    unified.as_str(),
                     "--",
                 ],
                 MAX_DIFF_BYTES,
@@ -400,7 +403,7 @@ pub fn working_tree_patch(root: &Path) -> Result<WorkingTreePatch> {
                         "--full-index",
                         "--no-textconv",
                         "--no-color",
-                        "--unified=3",
+                        unified.as_str(),
                         "--",
                     ],
                     MAX_DIFF_BYTES.saturating_sub(staged.len()),
@@ -1137,9 +1140,10 @@ mod tests {
         }
     }
 
+    use super::DEFAULT_DIFF_CONTEXT;
     use super::{
         APPLICATION_ICON, count_changed_lines, timestamp, timestamp_before, working_tree_diff,
-        working_tree_patch,
+        working_tree_diff_cached, working_tree_patch,
     };
     use std::{fs, path::Path, process::Command};
 
@@ -1311,7 +1315,7 @@ mod tests {
         fs::write(repository.0.join("tracked.txt"), "after\n").unwrap();
         fs::write(repository.0.join("new.txt"), "new line\n").unwrap();
 
-        let patch = working_tree_patch(&repository.0).unwrap();
+        let patch = working_tree_patch(&repository.0, DEFAULT_DIFF_CONTEXT).unwrap();
         let diff = working_tree_diff(&repository.0).unwrap();
 
         assert_eq!(patch.head_branch, diff.head_branch);
@@ -1324,6 +1328,54 @@ mod tests {
         assert!(
             diff.rows
                 .valid_presentation_of(&drostje_diff::parse(&patch.patch))
+        );
+    }
+
+    #[test]
+    fn working_tree_diff_respects_context_lines() {
+        let repository = TempRepository::new();
+        fs::write(
+            repository.0.join("tracked.txt"),
+            "line1\nline2\nline3\nline4\nline5\n",
+        )
+        .unwrap();
+        git(&repository.0, &["add", "tracked.txt"]);
+        git(
+            &repository.0,
+            &[
+                "-c",
+                "user.name=DROSTJE.",
+                "-c",
+                "user.email=drostje@example.invalid",
+                "commit",
+                "-m",
+                "fixture",
+            ],
+        );
+        fs::write(
+            repository.0.join("tracked.txt"),
+            "line1\nline2\nCHANGED\nline4\nline5\n",
+        )
+        .unwrap();
+
+        let none = working_tree_diff_cached(&repository.0, 0, None).unwrap();
+        assert!(none.patch.contains("-line3"));
+        assert!(none.patch.contains("+CHANGED"));
+        assert!(
+            !none.patch.lines().any(|line| line.starts_with(' ')),
+            "no context lines with unified=0"
+        );
+
+        let some = working_tree_diff_cached(&repository.0, 3, None).unwrap();
+        assert!(some.patch.contains("-line3"));
+        assert!(some.patch.contains("+CHANGED"));
+        assert!(
+            some.patch.lines().any(|line| line == " line2"),
+            "context above with unified=3"
+        );
+        assert!(
+            some.patch.lines().any(|line| line == " line4"),
+            "context below with unified=3"
         );
     }
 

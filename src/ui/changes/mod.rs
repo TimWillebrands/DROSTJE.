@@ -2,7 +2,8 @@ pub(super) mod review;
 
 use super::{
     commands::{
-        self, Command, OpenChangeInNeovim, ToggleChangeReviewed, ToggleChangesLayout, button,
+        self, Command, DecreaseDiffContext, IncreaseDiffContext, OpenChangeInNeovim,
+        ToggleChangeReviewed, ToggleChangesLayout, button,
     },
     settings::{self, DialogKind},
     theme,
@@ -660,6 +661,50 @@ pub(super) fn render(
                         },
                     )
                     .debug_selector(|| "toggle-changes-layout".into()),
+                )
+                .child(
+                    button(
+                        "increase-diff-context",
+                        Command::IncreaseDiffContext,
+                        owner,
+                        state,
+                    )
+                    .label("▲")
+                    .when(
+                        Command::IncreaseDiffContext
+                            .disabled_reason(state)
+                            .is_none(),
+                        |button| {
+                            button.tooltip_with_action(
+                                Command::IncreaseDiffContext.label(),
+                                &IncreaseDiffContext,
+                                Some("ChangesList"),
+                            )
+                        },
+                    )
+                    .debug_selector(|| "increase-diff-context".into()),
+                )
+                .child(
+                    button(
+                        "decrease-diff-context",
+                        Command::DecreaseDiffContext,
+                        owner,
+                        state,
+                    )
+                    .label("▼")
+                    .when(
+                        Command::DecreaseDiffContext
+                            .disabled_reason(state)
+                            .is_none(),
+                        |button| {
+                            button.tooltip_with_action(
+                                Command::DecreaseDiffContext.label(),
+                                &DecreaseDiffContext,
+                                Some("ChangesList"),
+                            )
+                        },
+                    )
+                    .debug_selector(|| "decrease-diff-context".into()),
                 )
                 .child(
                     open_button("open-change-in-neovim", id, None, remote, owner, cx)
