@@ -396,7 +396,7 @@ fn interrupted(native: &async_channel::Receiver<ConversationCommand>) -> bool {
 }
 
 #[gpui_kit::test]
-fn pstack_can_delegate_without_network_membership(cx: &mut TestAppContext) {
+fn lockin_can_delegate_without_network_membership(cx: &mut TestAppContext) {
     let f = open(cx);
     let id = parent(&f, cx, "omp", None).id;
     f.state.update(cx, |state, _| {
@@ -404,21 +404,32 @@ fn pstack_can_delegate_without_network_membership(cx: &mut TestAppContext) {
         assert_eq!(state.subagent_capabilities(id)["can_spawn"], true);
         let task = "/cootje-mode:swarm check both packages";
         for policy in ["auto", "parallel"] {
-            state.set_setting("pstack", json!({"delegation": policy, "worker": "pi"}));
-            let prompt = state.pstack_prompt(id, "omp", task).unwrap();
+            state.set_setting("lockin", json!({"delegation": policy, "worker": "pi"}));
+            let prompt = state.lockin_prompt(id, "omp", task).unwrap();
             assert!(prompt.contains("action=capabilities"));
             assert!(prompt.contains("worker=pi"));
             assert!(!prompt.contains("Do not delegate"));
         }
-        state.set_setting("pstack", json!({"delegation": "solo"}));
-        let solo = state.pstack_prompt(id, "omp", task).unwrap();
+        state.set_setting("lockin", json!({"delegation": "solo"}));
+        let solo = state.lockin_prompt(id, "omp", task).unwrap();
         assert!(solo.contains("Solo"));
         assert!(!solo.contains("action=spawn"));
     });
 }
 
 #[gpui_kit::test]
-fn pstack_expands_only_at_dispatch_and_keeps_the_original_for_recovery(cx: &mut TestAppContext) {
+fn lockin_keeps_settings_saved_before_the_rename_until_saved_again(cx: &mut TestAppContext) {
+    let f = open(cx);
+    f.state.update(cx, |state, _| {
+        state.set_setting("pstack", json!({"enabled": false}));
+        assert!(!state.lockin_enabled());
+        state.set_setting("lockin", json!({"enabled": true}));
+        assert!(state.lockin_enabled());
+    });
+}
+
+#[gpui_kit::test]
+fn lockin_expands_only_at_dispatch_and_keeps_the_original_for_recovery(cx: &mut TestAppContext) {
     let f = open(cx);
     let runtime = parent(&f, cx, "claude-code", Some("default"));
     let id = runtime.id;
@@ -432,17 +443,17 @@ fn pstack_expands_only_at_dispatch_and_keeps_the_original_for_recovery(cx: &mut 
             attachments: Vec::new(),
         });
         state.save_thread(thread);
-        state.set_setting("pstack", json!({"enabled":false}));
+        state.set_setting("lockin", json!({"enabled":false}));
         state.send_queued_now(id, message, cx);
         assert_eq!(state.thread().unwrap().queued[0].text, text);
         assert!(!state.active_threads.contains(&id));
         state.set_setting(
-            "pstack",
+            "lockin",
             json!({"delegation":"parallel","worker":"pi","reviewer":"codex"}),
         );
         state.send_queued_now(id, message, cx);
     });
-    let prompt = wait(cx, "pstack submission", |_| {
+    let prompt = wait(cx, "lockin submission", |_| {
         match runtime.native.try_recv() {
             Ok(ConversationCommand::Submit { text, .. }) => Some(text),
             _ => None,
@@ -450,7 +461,7 @@ fn pstack_expands_only_at_dispatch_and_keeps_the_original_for_recovery(cx: &mut 
     });
     assert!(prompt.contains("worker=pi, reviewer=codex"));
     assert!(prompt.contains("Review without edits"));
-    let (_, displayed) = crate::app::pstack::split_prompt(&prompt).unwrap();
+    let (_, displayed) = crate::app::lockin::split_prompt(&prompt).unwrap();
     assert_eq!(displayed, text);
     let saved = thread(&f, cx, id);
     assert_eq!(saved.submission.unwrap()["text"], text);
@@ -458,7 +469,7 @@ fn pstack_expands_only_at_dispatch_and_keeps_the_original_for_recovery(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn pstack_child_keeps_its_scoped_draft_without_a_second_delegation(cx: &mut TestAppContext) {
+fn lockin_child_keeps_its_scoped_draft_without_a_second_delegation(cx: &mut TestAppContext) {
     let f = open(cx);
     let parent = parent(&f, cx, "omp", None);
     let draft = "/cootje-mode:formal Check acknowledgement ordering";
@@ -472,9 +483,9 @@ fn pstack_child_keeps_its_scoped_draft_without_a_second_delegation(cx: &mut Test
     assert_eq!(queued.queued[0].text, draft);
     f.state.read_with(cx, |state, _| {
         let prompt = state
-            .pstack_prompt(child, "omp", &queued.queued[0].text)
+            .lockin_prompt(child, "omp", &queued.queued[0].text)
             .unwrap();
-        let (workflow, original) = crate::app::pstack::split_prompt(&prompt).unwrap();
+        let (workflow, original) = crate::app::lockin::split_prompt(&prompt).unwrap();
         assert_eq!(original, draft);
         assert!(workflow.contains("Do not delegate"));
         assert!(!workflow.contains("action=spawn"));

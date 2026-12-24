@@ -20,10 +20,10 @@ pub fn completion_query(draft: &str, cursor: (usize, usize)) -> Option<&str> {
 pub fn matches<'a>(
     catalog: &'a CommandCatalog,
     query: &str,
-    pstack: bool,
+    lockin: bool,
 ) -> Vec<&'a SlashCommand> {
     let query = query.to_lowercase();
-    let mut ranked: Vec<_> = crate::app::pstack::commands(catalog, pstack)
+    let mut ranked: Vec<_> = crate::app::lockin::commands(catalog, lockin)
         .filter(|command| command.blocked.is_none())
         .filter_map(|command| {
             let name = command.name.to_lowercase();

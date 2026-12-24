@@ -1964,7 +1964,7 @@ impl Palette {
                 crate::ui::conversation::slash_commands::matches(
                     catalog,
                     "",
-                    state.pstack_enabled(),
+                    state.lockin_enabled(),
                 )
             })
             .unwrap_or_default();
