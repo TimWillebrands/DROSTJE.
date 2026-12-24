@@ -9,7 +9,7 @@ use super::{
 };
 use crate::ui::{theme, workspace::Workspace};
 use crate::{
-    app::{ConversationSession, harness_note_hidden, trailing_calls},
+    app::{ConversationSession, harness_note_hidden, is_tool_activity},
     harness::{ContentBlock, Message},
     model::ThreadId,
     transcript::{
@@ -58,6 +58,7 @@ pub(super) fn message(
     owner: &WeakEntity<Workspace>,
     markdown: Markdown,
     runs: &RunCache,
+    history: &ListState,
     cx: &App,
 ) -> AnyElement {
     if message.role == "toolResult" {
@@ -88,152 +89,101 @@ pub(super) fn message(
     if harness_note_hidden(&message) {
         return div().into_any_element();
     }
-    let run = runs.run(session, index).filter(|run| run.folds());
-    let run_key = run.map(|run| format!("toolrun:{id}:{}", session.messages[run.head].id));
-    let run_expanded = run_key
-        .as_deref()
-        .is_some_and(|key| is_expanded(owner, key, cx));
-    let run_start = run
-        .and_then(|_| trailing_calls(&message.content))
-        .map(|(start, _)| start);
-    let head = run.is_some_and(|run| run.head == index);
-    if run.is_some() && !head && !run_expanded {
-        return div().into_any_element();
-    }
     let user_message = message.role == "user";
-    let raw_key = format!("raw:{id}:{}", message.id);
-    let raw_expanded = message.raw.is_some() && is_expanded(owner, &raw_key, cx);
-    let group: SharedString = format!("message-group-{id}-{}", message.id).into();
-    let copy_text = message
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text(text) if user_message => Some(
-                crate::app::lockin::split_prompt(text).map_or(text.as_str(), |(_, draft)| draft),
-            ),
-            ContentBlock::Text(text) => Some(text.as_str()),
-            ContentBlock::PeerMessage(peer) => Some(peer.body.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let mut actions = h_flex()
-        .flex_none()
-        .w(MESSAGE_ACTIONS_WIDTH)
-        .justify_end()
-        .gap_1()
-        .invisible()
-        .group_hover(group.clone(), |style| style.visible())
-        .when(!copy_text.trim().is_empty(), |actions| {
-            actions.child(
-                Button::new(SharedString::from(format!(
-                    "copy-message-{id}-{}",
-                    message.id
-                )))
-                .xsmall()
-                .ghost()
-                .cursor_default()
-                .icon(IconName::Copy)
-                .tooltip("Copy message")
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                }),
-            )
-        });
-    if message.raw.is_some() {
-        actions = actions.child(
-            Button::new(SharedString::from(format!(
-                "toggle-raw-{id}-{}",
-                message.id
-            )))
-            .xsmall()
-            .ghost()
-            .cursor_default()
-            .icon(Lucide::Braces)
-            .tooltip(if raw_expanded {
-                "Hide diagnostic payload"
-            } else {
-                "Show diagnostic payload"
-            })
-            .on_click(toggle(owner, Some(id), raw_key)),
-        );
-    }
     let mut body = v_flex().w_full().min_w_0().gap_2();
     let mut images = h_flex().flex_wrap().gap_2();
     let mut has_images = false;
-    let mut folded = v_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .pl_3()
-        .border_l_1()
-        .border_color(cx.theme().border);
-    for (part, item) in message.content.iter().enumerate() {
-        let identity = format!("{id}:{}:{part}", message.id);
-        if let Some(start) = run_start.filter(|start| part >= *start) {
-            if part == start
-                && head
-                && let (Some(run), Some(key)) = (run, run_key.clone())
-            {
-                body = body.child(tool_run_header(
-                    id,
-                    key,
-                    run,
-                    run_expanded,
-                    session,
-                    active,
-                    owner,
-                    cx,
-                ));
-            }
-            if run_expanded {
-                folded = folded.child(match item {
-                    ContentBlock::ToolCall {
-                        id: call_id,
-                        name,
-                        intent,
-                        input,
-                    } => tool_call_row(
-                        id,
-                        call_id,
-                        ToolCall {
-                            name,
-                            intent: intent.as_deref(),
-                            input,
-                        },
-                        session,
-                        active,
-                        owner,
-                        markdown,
-                        cx,
-                    ),
-                    _ => block(item, identity, owner, markdown, cx),
-                });
-            }
-            continue;
-        }
+    let render_item = |part: usize| {
+        let item = &message.content[part];
         match item {
             ContentBlock::ToolCall {
                 id: call_id,
                 name,
                 intent,
                 input,
-            } => {
-                body = body.child(tool_call_row(
+            } => tool_call_row(
+                id,
+                call_id,
+                ToolCall {
+                    name,
+                    intent: intent.as_deref(),
+                    input,
+                },
+                session,
+                active,
+                owner,
+                markdown,
+                cx,
+            ),
+            _ => block(
+                item,
+                format!("{id}:{}:{part}", message.id),
+                owner,
+                markdown,
+                cx,
+            ),
+        }
+    };
+    let mut covered = 0;
+    let mut visible = false;
+    let mut run_expanded = false;
+    let mut head = false;
+    for (part, item) in message.content.iter().enumerate() {
+        if part < covered {
+            continue;
+        }
+        if message.role == "assistant"
+            && is_tool_activity(item)
+            && let Some(run) = runs.run(session, index, part)
+        {
+            covered = run.stop(index, message.content.len());
+            let key = format!(
+                "toolrun:{id}:{}:{}",
+                session.messages[run.head].id, run.first
+            );
+            let expanded = is_expanded(owner, &key, cx);
+            if index == run.head {
+                visible = true;
+                head = true;
+                body = body.child(tool_run_header(
                     id,
-                    call_id,
-                    ToolCall {
-                        name,
-                        intent: intent.as_deref(),
-                        input,
-                    },
-                    session,
-                    active,
+                    key,
+                    (history.clone(), index),
+                    run.tally(session, active),
+                    expanded,
                     owner,
-                    markdown,
                     cx,
                 ));
             }
+            if expanded {
+                let mut details = (part..covered)
+                    .filter(|&ix| !blank(&message.content[ix]))
+                    .peekable();
+                if details.peek().is_some() {
+                    visible = true;
+                    run_expanded = true;
+                    body = body.child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_2()
+                            .pl_3()
+                            .border_l_1()
+                            .border_color(cx.theme().border)
+                            .when(index != run.head, |rows| rows.pt_1())
+                            .pb_1()
+                            .children(details.map(render_item)),
+                    );
+                }
+            }
+            continue;
+        }
+        if message.role == "assistant" && blank(item) {
+            continue;
+        }
+        visible = true;
+        let identity = format!("{id}:{}:{part}", message.id);
+        match item {
             ContentBlock::Image(_) if user_message => {
                 has_images = true;
                 images = images.child(block(item, identity, owner, markdown, cx));
@@ -303,14 +253,71 @@ pub(super) fn message(
             ContentBlock::Text(_) if message.role == "assistant" => {
                 body = body.child(prose(block(item, identity, owner, markdown, cx), cx));
             }
-            _ => body = body.child(block(item, identity, owner, markdown, cx)),
+            _ => body = body.child(render_item(part)),
         }
     }
     if has_images {
         body = body.child(images);
     }
-    if run_expanded {
-        body = body.child(if head { folded.pb_1() } else { folded.py_1() });
+    if !visible && message.role == "assistant" {
+        return div().into_any_element();
+    }
+    let raw_key = format!("raw:{id}:{}", message.id);
+    let raw_expanded = message.raw.is_some() && is_expanded(owner, &raw_key, cx);
+    let group: SharedString = format!("message-group-{id}-{}", message.id).into();
+    let copy_text = message
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) if user_message => Some(
+                crate::app::lockin::split_prompt(text).map_or(text.as_str(), |(_, draft)| draft),
+            ),
+            ContentBlock::Text(text) => Some(text.as_str()),
+            ContentBlock::PeerMessage(peer) => Some(peer.body.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut actions = h_flex()
+        .flex_none()
+        .w(MESSAGE_ACTIONS_WIDTH)
+        .justify_end()
+        .gap_1()
+        .invisible()
+        .group_hover(group.clone(), |style| style.visible())
+        .when(!copy_text.trim().is_empty(), |actions| {
+            actions.child(
+                Button::new(SharedString::from(format!(
+                    "copy-message-{id}-{}",
+                    message.id
+                )))
+                .xsmall()
+                .ghost()
+                .cursor_default()
+                .icon(IconName::Copy)
+                .tooltip("Copy message")
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                }),
+            )
+        });
+    if message.raw.is_some() {
+        actions = actions.child(
+            Button::new(SharedString::from(format!(
+                "toggle-raw-{id}-{}",
+                message.id
+            )))
+            .xsmall()
+            .ghost()
+            .cursor_default()
+            .icon(Lucide::Braces)
+            .tooltip(if raw_expanded {
+                "Hide diagnostic payload"
+            } else {
+                "Show diagnostic payload"
+            })
+            .on_click(toggle(owner, Some(id), raw_key)),
+        );
     }
     if let Some(raw) = message.raw.as_ref().filter(|_| raw_expanded) {
         body = body.child(mono(cx).child(raw.to_string()));
@@ -344,6 +351,10 @@ pub(super) fn message(
             .child(body.flex_1())
             .child(actions),
     )
+}
+
+fn blank(item: &ContentBlock) -> bool {
+    matches!(item, ContentBlock::Thinking(text) | ContentBlock::Text(text) if text.trim().is_empty())
 }
 
 const MESSAGE_ACTIONS_WIDTH: Rems = Rems(3.25);

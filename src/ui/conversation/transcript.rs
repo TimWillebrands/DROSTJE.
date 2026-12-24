@@ -217,10 +217,10 @@ impl TranscriptView {
         for anchor in anchors {
             let start = anchor
                 .checked_sub(1)
-                .and_then(|before| self.runs.run(session, before))
+                .and_then(|before| self.runs.trailing(session, before))
                 .map_or(anchor, |run| run.head);
             let end = (anchor + 1 < count)
-                .then(|| self.runs.run(session, anchor + 1))
+                .then(|| self.runs.run(session, anchor + 1, 0))
                 .flatten()
                 .map_or(anchor + 1, |run| run.end);
             let rows = start.min(kept)..end.min(kept);
@@ -336,6 +336,7 @@ impl Render for TranscriptView {
         let owner = self.owner.clone();
         let markdown = self.markdown.clone();
         let runs = self.runs.clone();
+        let history = self.list.clone();
         let id = self.id;
         let scrolled_up = scrolled_up(&self.list);
         let rows = list(self.list.clone(), move |index, _, cx| {
@@ -357,6 +358,7 @@ impl Render for TranscriptView {
                         &owner,
                         Markdown::Row(&markdown, index),
                         &runs,
+                        &history,
                         cx,
                     )
                 })

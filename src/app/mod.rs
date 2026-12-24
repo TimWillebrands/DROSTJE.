@@ -45,6 +45,7 @@ mod threads;
 mod tracker;
 pub(crate) use issues::IssueContext;
 mod transcript;
+pub(crate) use transcript::is_tool_activity;
 pub use transcript::{CallRef, harness_note_hidden, trailing_calls};
 mod worktrees;
 use crate::harness::{

@@ -406,3 +406,132 @@ fn the_corner_portrait_scales_inside_history_and_leaves_the_keyboard_free(cx: &m
     });
     assert!(portrait(cx).is_none());
 }
+
+#[gpui_kit::test]
+fn tool_activity_folds_across_updates_and_opens_from_the_keyboard(cx: &mut TestAppContext) {
+    use crate::{
+        app::AppEvent,
+        harness::{ContentBlock, ConversationEvent, Message},
+    };
+    use gpui_kit::VisualTestContext;
+
+    let f = open(cx);
+    let id = f.thread;
+    let key = format!("toolrun:{id}:first:0");
+    let send = |cx: &mut TestAppContext, messages| {
+        cx.read(|cx| {
+            let state = f.state.read(cx);
+            state
+                .events
+                .try_send(AppEvent::Harness(
+                    id,
+                    state.conversations[&id].generation,
+                    ConversationEvent::History {
+                        messages,
+                        next_cursor: None,
+                    },
+                ))
+                .unwrap();
+        });
+        frames(cx, &f);
+    };
+    let assistant = |id: &str, content| Message {
+        id: id.into(),
+        role: "assistant".into(),
+        content,
+        raw: None,
+        tool_call_id: None,
+        error: false,
+        exit_code: None,
+    };
+    let call = |id: &str| ContentBlock::ToolCall {
+        id: id.into(),
+        name: "bash".into(),
+        intent: None,
+        input: serde_json::json!({"command": "cargo test"}),
+    };
+    let result = |id: &str, code| Message {
+        role: "toolResult".into(),
+        tool_call_id: Some(id.into()),
+        exit_code: Some(code),
+        ..assistant(&format!("{id}-result"), vec![])
+    };
+    let visible = |cx: &mut TestAppContext, selector| {
+        VisualTestContext::from_window(f.window, cx)
+            .debug_bounds(selector)
+            .is_some()
+    };
+    assert!(!visible(cx, "conversation-tool-run"));
+    run_turn(cx, &f, true);
+    send(cx, vec![assistant("first", vec![call("one")])]);
+    assert!(!visible(cx, "conversation-tool-card"));
+    cx.update_window(f.window, |_, window, _| {
+        assert_eq!(
+            window.find(key.clone()).label(),
+            Some("1 tool call, 1 running")
+        );
+    })
+    .unwrap();
+    send(
+        cx,
+        vec![
+            result("one", 0),
+            assistant("thought", vec![ContentBlock::Thinking(String::new())]),
+            assistant("second", (2..=18).map(|i| call(&i.to_string())).collect()),
+            result("2", 1),
+            assistant("reply", vec![ContentBlock::Text("Finished".into())]),
+        ],
+    );
+    run_turn(cx, &f, false);
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        cx.simulate_window_resize(f.window, size(px(760.), px(560.)));
+        cx.update_window(f.window, |_, window, cx| {
+            Theme::change(mode, Some(window), cx)
+        })
+        .unwrap();
+        frames(cx, &f);
+        assert!(visible(cx, "transcript-prose"));
+        assert!(!visible(cx, "conversation-tool-summary-line"));
+        cx.update_window(f.window, |_, window, cx| {
+            assert_eq!(
+                window.find(key.clone()).label(),
+                Some("18 tool calls, 1 failed, 16 without result")
+            );
+            for _ in 0..96 {
+                if window.find(key.clone()).focused() == Some(true) {
+                    break;
+                }
+                window.press("tab", cx);
+            }
+            assert_eq!(window.find(key.clone()).focused(), Some(true));
+            window.press("enter", cx);
+        })
+        .unwrap();
+        frames(cx, &f);
+        assert!(visible(cx, "conversation-tool-summary-line"));
+        assert!(visible(cx, "conversation-tool-full-result"));
+        assert!(
+            visible(cx, "conversation-tool-run"),
+            "the button stays on screen after expansion"
+        );
+        cx.update_window(f.window, |_, window, cx| {
+            assert!(
+                window.try_find(key.clone()).is_some(),
+                "summary still in view"
+            );
+            assert_eq!(
+                window.find(key.clone()).focused(),
+                Some(true),
+                "summary keeps keyboard focus"
+            );
+            assert_eq!(
+                window.find(key.clone()).description(),
+                Some("Hide tool calls")
+            );
+            window.press("space", cx);
+        })
+        .unwrap();
+        frames(cx, &f);
+        assert!(!visible(cx, "conversation-tool-card"));
+    }
+}

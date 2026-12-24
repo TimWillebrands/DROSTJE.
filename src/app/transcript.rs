@@ -14,17 +14,21 @@ pub fn harness_note_hidden(message: &Message) -> bool {
             .all(|block| matches!(block, ContentBlock::Text(text) if is_harness_note(text)))
 }
 
+pub(crate) fn is_tool_activity(block: &ContentBlock) -> bool {
+    match block {
+        ContentBlock::ToolCall { name, .. } => !has_own_card(name),
+        ContentBlock::Thinking(_) => true,
+        ContentBlock::Text(text) => text.trim().is_empty(),
+        ContentBlock::Image(_) | ContentBlock::ImageError(_) | ContentBlock::PeerMessage(_) => {
+            false
+        }
+    }
+}
+
 pub fn trailing_calls(content: &[ContentBlock]) -> Option<(usize, usize)> {
     let start = content
         .iter()
-        .rposition(|block| match block {
-            ContentBlock::ToolCall { name, .. } => has_own_card(name),
-            ContentBlock::Thinking(_) => false,
-            ContentBlock::Text(text) => !text.trim().is_empty(),
-            ContentBlock::PeerMessage(_) | ContentBlock::Image(_) | ContentBlock::ImageError(_) => {
-                true
-            }
-        })
+        .rposition(|block| !is_tool_activity(block))
         .map_or(0, |last| last + 1);
     let calls = content[start..]
         .iter()
