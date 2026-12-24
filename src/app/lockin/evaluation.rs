@@ -54,7 +54,7 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn pstack_evaluation_rejects_the_boundary_bug_and_an_overbroad_fix() {
+fn lockin_evaluation_rejects_the_boundary_bug_and_an_overbroad_fix() {
     let fixture = Fixture::new();
     assert_eq!(fixture.scores(), [true, false, true, false, true]);
     let file = fixture.project().join("expiry.py");
@@ -148,7 +148,7 @@ async fn run(fixture: &Fixture, text: String) -> anyhow::Result<(String, Vec<Str
 
 #[test]
 #[ignore = "four paid OMP Turns in disposable Projects; requires DROSTJE_EVAL_OMP"]
-fn pstack_live_agent_outcomes() {
+fn lockin_live_agent_outcomes() {
     let mut failures = Vec::new();
     for (review, task) in [
         (

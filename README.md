@@ -88,7 +88,7 @@ Typ `/cootje-mode` zonder opdracht voor de lijst of `/cootje-mode:` om zelf een 
 
 De agent meldt welke controles lukten en welke niet. DROSTJE. installeert zelf geen verificatiegereedschap. Een begrensde controle doet alleen uitspraken over de onderzochte gevallen.
 
-Wil je Cootje mode vergelijken met de standaardwerkwijze? Voer `DROSTJE_EVAL_OMP="$(command -v omp)" cargo test -p drostje --lib pstack_live_agent_outcomes -- --ignored --nocapture` uit. De proef vereist Python 3 en start vier mogelijk betaalde OMP-beurten met je standaardmodel in tijdelijke mappen. Met en zonder Cootje mode beoordeelt de agent dezelfde grensfout eerst zonder wijzigingen en repareert die in een aparte beurt. De gewone tests doen geen betaalde oproepen.
+Wil je Cootje mode vergelijken met de standaardwerkwijze? Voer `DROSTJE_EVAL_OMP="$(command -v omp)" cargo test -p drostje --lib lockin_live_agent_outcomes -- --ignored --nocapture` uit. De proef vereist Python 3 en start vier mogelijk betaalde OMP-beurten met je standaardmodel in tijdelijke mappen. Met en zonder Cootje mode beoordeelt de agent dezelfde grensfout eerst zonder wijzigingen en repareert die in een aparte beurt. De gewone tests doen geen betaalde oproepen.
 
 Een lokale Conversation vormt automatisch een inklapbare groep met haar Subagents in de zijbalk. Elk van die Subagents kan privé met de hoofdthread communiceren, niet met andere Subagents. Onder **Agents** volg je hun werk en lees je de groepsberichten. Rapporten en vervolgopdrachten kunnen betaalde beurten starten. Alleen voor communicatie tussen hoofdthreads moet je via **Join** deelnemen aan het Space-netwerk. **Leave** stopt die communicatie, niet de eigen groep.
 

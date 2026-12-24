@@ -11,7 +11,10 @@ use crate::{
 };
 use playbooks::{EXPLICIT, PRINCIPLES, SKILLS};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{fmt::Write, sync::LazyLock};
+
+const SETTING_SAVED_BEFORE_RENAME: &str = "pstack";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,9 +48,7 @@ impl Default for Preferences {
 impl Preferences {
     pub fn load(state: &AppState) -> Self {
         state
-            .snapshot
-            .settings
-            .get("pstack")
+            .lockin_setting()
             .and_then(|value| Self::deserialize(value).ok())
             .unwrap_or_default()
     }
@@ -176,10 +177,15 @@ pub(crate) fn split_prompt(text: &str) -> Option<(&str, &str)> {
 }
 
 impl AppState {
-    pub(crate) fn pstack_enabled(&self) -> bool {
-        self.snapshot
-            .settings
-            .get("pstack")
+    fn lockin_setting(&self) -> Option<&Value> {
+        let settings = &self.snapshot.settings;
+        settings
+            .get("lockin")
+            .or_else(|| settings.get(SETTING_SAVED_BEFORE_RENAME))
+    }
+
+    pub(crate) fn lockin_enabled(&self) -> bool {
+        self.lockin_setting()
             .and_then(|value| value.get("enabled"))
             .and_then(|value| value.as_bool())
             .unwrap_or(true)
@@ -188,7 +194,7 @@ impl AppState {
     pub(crate) fn draft_command(&self, id: ThreadId, text: &str) -> Option<&SlashCommand> {
         let native = &self.conversations.get(&id)?.slash_commands;
         native.invoked(text).or_else(|| {
-            if self.pstack_enabled() {
+            if self.lockin_enabled() {
                 COMMANDS.invoked(text)
             } else {
                 None
@@ -196,13 +202,13 @@ impl AppState {
         })
     }
 
-    pub(super) fn pstack_refusal(&self, native: &CommandCatalog, text: &str) -> Option<String> {
+    pub(super) fn lockin_refusal(&self, native: &CommandCatalog, text: &str) -> Option<String> {
         skill(native, text)?;
-        (!self.pstack_enabled())
+        (!self.lockin_enabled())
             .then(|| "Enable Cootje mode in Settings or remove the command".into())
     }
 
-    pub(super) fn pstack_prompt(&self, id: ThreadId, harness: &str, text: &str) -> Option<String> {
+    pub(super) fn lockin_prompt(&self, id: ThreadId, harness: &str, text: &str) -> Option<String> {
         let selected @ ((name, _, _), _) =
             skill(&self.conversations.get(&id)?.slash_commands, text)?;
         let routing = if self
@@ -278,13 +284,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pstack_is_explicit_and_native_names_and_aliases_take_precedence() {
+    fn lockin_is_explicit_and_native_names_and_aliases_take_precedence() {
         let missing = CommandCatalog::Unavailable("not supported".into());
         for text in [
             "please /cootje-mode",
             "/cootje-mode/notes",
             "/cootje-mode:unknown",
-            "/pstack",
+            "/lockin",
             "/compact",
         ] {
             assert!(skill(&missing, text).is_none());
@@ -319,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn pstack_setup_starts_the_wizard_without_requiring_a_task() {
+    fn lockin_setup_starts_the_wizard_without_requiring_a_task() {
         let setup = COMMANDS.invoked("/cootje-mode:setup").unwrap();
         assert_eq!(setup.argument_hint, None);
         for draft in [
@@ -340,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn pstack_composes_specialists_without_turning_direct_checks_into_broader_work() {
+    fn lockin_composes_specialists_without_turning_direct_checks_into_broader_work() {
         let draft = "/cootje-mode Check recovery\n\nUser request (the leading workflow command is already resolved):\nkeep this verbatim";
         let automatic = evaluation_prompt(draft);
         let (workflow, original) = split_prompt(&automatic).unwrap();
@@ -371,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn pstack_falls_back_to_parent_defaults_and_respects_solo_and_consent() {
+    fn lockin_falls_back_to_parent_defaults_and_respects_solo_and_consent() {
         let mut preferences = Preferences {
             worker: Some("unsupported".into()),
             reviewer: Some("codex".into()),

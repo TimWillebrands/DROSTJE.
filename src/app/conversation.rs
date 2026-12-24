@@ -508,7 +508,7 @@ impl AppState {
         let Some(session) = self.conversations.get(&id) else {
             return Some("Open the conversation harness first".into());
         };
-        if self.pstack_enabled() {
+        if self.lockin_enabled() {
             return None;
         }
         session.slash_commands.unavailable_reason()
@@ -518,7 +518,7 @@ impl AppState {
         let native = &self.conversations.get(&id)?.slash_commands;
         native
             .refusal(text)
-            .or_else(|| self.pstack_refusal(native, text))
+            .or_else(|| self.lockin_refusal(native, text))
     }
 
     pub fn submit_snapshot(&mut self, id: ThreadId, draft: DraftSnapshot, cx: &mut Context<Self>) {
@@ -562,7 +562,7 @@ impl AppState {
         if thread.kind != ThreadKind::Conversation || self.storage_error.is_some() {
             return;
         }
-        let expanded = self.pstack_prompt(id, &thread.harness, &text);
+        let expanded = self.lockin_prompt(id, &thread.harness, &text);
         let Some(session) = self.conversations.get_mut(&id) else {
             return;
         };

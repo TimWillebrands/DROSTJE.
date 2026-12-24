@@ -211,7 +211,7 @@ impl SurfaceContent {
     }
 
     pub(in crate::ui) fn show_cootje_mode(&mut self, cx: &mut Context<Self>) {
-        self.focus_setting("pstack_enabled");
+        self.focus_setting("lockin_enabled");
         cx.notify();
     }
 

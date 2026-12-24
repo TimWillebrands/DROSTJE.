@@ -202,8 +202,8 @@ fn editing_mode_changes_only_after_saving_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn pstack_settings_are_searchable_and_saved_from_the_keyboard(cx: &mut TestAppContext) {
-    use crate::app::pstack::{Delegation, Preferences};
+fn lockin_settings_are_searchable_and_saved_from_the_keyboard(cx: &mut TestAppContext) {
+    use crate::app::lockin::{Delegation, Preferences};
 
     let (window, state, workspace) = open(cx);
     state.update(cx, |state, _| {
@@ -228,15 +228,15 @@ fn pstack_settings_are_searchable_and_saved_from_the_keyboard(cx: &mut TestAppCo
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             Theme::change(mode, Some(window), cx);
             window.render_frame(cx);
-            assert!(window.find("pstack_enabled").visible(), "{mode:?}");
+            assert!(window.find("lockin_enabled").visible(), "{mode:?}");
         }
     })
     .unwrap();
     for (key, steps) in [
-        ("pstack_enabled", 1),
-        ("pstack_delegation", 1),
-        ("pstack_worker", 1),
-        ("pstack_reviewer", 2),
+        ("lockin_enabled", 1),
+        ("lockin_delegation", 1),
+        ("lockin_worker", 1),
+        ("lockin_reviewer", 2),
     ] {
         cx.update_window(window, |_, window, cx| {
             let focus = workspace
@@ -308,7 +308,7 @@ fn pstack_settings_are_searchable_and_saved_from_the_keyboard(cx: &mut TestAppCo
                 .as_ref()
                 .unwrap()
                 .read(cx)
-                .pstack_preferences(cx)
+                .lockin_preferences(cx)
         }),
         saved
     );

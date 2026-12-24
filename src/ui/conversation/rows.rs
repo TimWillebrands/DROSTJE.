@@ -109,7 +109,7 @@ pub(super) fn message(
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text(text) if user_message => Some(
-                crate::app::pstack::split_prompt(text).map_or(text.as_str(), |(_, draft)| draft),
+                crate::app::lockin::split_prompt(text).map_or(text.as_str(), |(_, draft)| draft),
             ),
             ContentBlock::Text(text) => Some(text.as_str()),
             ContentBlock::PeerMessage(peer) => Some(peer.body.as_str()),
@@ -239,8 +239,8 @@ pub(super) fn message(
                 images = images.child(block(item, identity, owner, markdown, cx));
             }
             ContentBlock::Text(text) if user_message => {
-                if let Some((workflow, draft)) = crate::app::pstack::split_prompt(text) {
-                    let key = format!("pstack:{identity}");
+                if let Some((workflow, draft)) = crate::app::lockin::split_prompt(text) {
+                    let key = format!("lockin:{identity}");
                     let expanded = is_expanded(owner, &key, cx);
                     body = body.child(
                         h_flex()

@@ -125,7 +125,7 @@ impl PromptEditor {
                     .and_then(|query| {
                         let catalog = &state.conversations.get(id)?.slash_commands;
                         let commands =
-                            super::slash_commands::matches(catalog, query, state.pstack_enabled())
+                            super::slash_commands::matches(catalog, query, state.lockin_enabled())
                                 .into_iter()
                                 .cloned()
                                 .collect();

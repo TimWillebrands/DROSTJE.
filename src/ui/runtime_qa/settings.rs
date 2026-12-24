@@ -26,15 +26,15 @@ async fn cootje_setup_opens_the_settings_page_and_preserves_unsaved_choices(
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             let dialog = fixture.workspace.read(cx).dialog.as_ref().unwrap().read(cx);
-            assert!(window.find("pstack_enabled").visible());
+            assert!(window.find("lockin_enabled").visible());
             assert!(
                 dialog
-                    .select("pstack_enabled")
+                    .select("lockin_enabled")
                     .unwrap()
                     .focus_handle(cx)
                     .is_focused(window)
             );
-            assert_eq!(dialog.value("pstack_enabled", cx), expected);
+            assert_eq!(dialog.value("lockin_enabled", cx), expected);
             if expected == "on" {
                 window.press("enter", cx);
                 window.press("down", cx);

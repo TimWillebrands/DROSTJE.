@@ -3,7 +3,7 @@ use super::{
     appearance::{ThemeNames, theme_choices},
     diagnostics::diagnostics_group,
     fields::{Choice, Controls, field_error},
-    pstack,
+    lockin,
     rain::{rain_field_description, saved_rain, typed_rain},
     title_models::{
         LLAMA_MODEL_REFERENCE, chosen_llama_model, llama_model_choices, ollama_model_choices,
@@ -14,7 +14,7 @@ use crate::ui::{
     theme,
 };
 use crate::{
-    app::{AppState, EditingMode, pstack::Preferences},
+    app::{AppState, EditingMode, lockin::Preferences},
     harness,
     model::ModelKey,
     titles,
@@ -82,7 +82,7 @@ pub(super) fn settings_controls(
         window,
         cx,
     );
-    pstack::controls(Preferences::load(state), controls, window, cx);
+    lockin::controls(Preferences::load(state), controls, window, cx);
     for (key, label) in [
         ("remote_host_id", "Host ID"),
         ("remote_host_name", "Host name"),
@@ -534,9 +534,9 @@ impl SurfaceContent {
             }),
         );
         state.set_setting("factory_data_root", json!(root));
-        let pstack = self.pstack_preferences(cx);
-        if pstack != Preferences::load(state) {
-            state.set_setting("pstack", json!(pstack));
+        let lockin = self.lockin_preferences(cx);
+        if lockin != Preferences::load(state) {
+            state.set_setting("lockin", json!(lockin));
         }
         state.set_setting(titles::LLAMA_MODEL_SETTING, json!(llama_model));
         state.set_setting(
@@ -712,11 +712,11 @@ impl SurfaceContent {
         let hosts = self.hosts_group(project_id, state, readonly, owner, cx);
         let diagnostics = diagnostics_group(state, owner);
         let phones = self.phones_groups(state, readonly, owner);
-        let pstack = fields("Cootje mode instructions", &pstack::KEYS).description(
+        let lockin = fields("Cootje mode instructions", &lockin::KEYS).description(
             "Start a Draft with /cootje-mode or /cootje-mode:swarm and a task. Applies to one Turn. Auto and Parallel can start Subagents in a local Conversation. Private group messages and reports can start paid Turns without joining the Space network.",
         );
         let destination = match self.settings_focus.or(self.error_field) {
-            Some("pstack_enabled") => "Cootje mode",
+            Some("lockin_enabled") => "Cootje mode",
             Some("remote_host") => "Hosts",
             Some(crate::app::PHONE_SERVER_SETTING) => "Phones",
             Some(LLAMA_MODEL_REFERENCE) => "Titles",
@@ -735,7 +735,7 @@ impl SurfaceContent {
                 "General",
                 vec![fields("Composer", &[EditingMode::KEY]), appearance, rain],
             ),
-            ("Cootje mode", vec![pstack]),
+            ("Cootje mode", vec![lockin]),
             ("Project", vec![factory, project]),
             ("Titles", vec![titles]),
             ("Tools", vec![tools, diagnostics]),

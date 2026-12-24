@@ -3,16 +3,16 @@ use super::{
     fields::{Choice, Controls},
 };
 use crate::{
-    app::pstack::{Delegation, Preferences},
+    app::lockin::{Delegation, Preferences},
     harness,
 };
 use gpui_kit::{App, Window};
 
 pub(super) const KEYS: [&str; 4] = [
-    "pstack_enabled",
-    "pstack_delegation",
-    "pstack_worker",
-    "pstack_reviewer",
+    "lockin_enabled",
+    "lockin_delegation",
+    "lockin_worker",
+    "lockin_reviewer",
 ];
 
 pub(super) fn controls(
@@ -22,7 +22,7 @@ pub(super) fn controls(
     cx: &mut App,
 ) {
     controls.select(
-        "pstack_enabled",
+        "lockin_enabled",
         "Cootje mode commands",
         vec![Choice::new("on", "On"), Choice::new("off", "Off")],
         if preferences.enabled { "on" } else { "off" },
@@ -30,7 +30,7 @@ pub(super) fn controls(
         cx,
     );
     controls.select(
-        "pstack_delegation",
+        "lockin_delegation",
         "Delegation",
         vec![
             Choice::new("solo", "Solo — work without Subagents"),
@@ -46,8 +46,8 @@ pub(super) fn controls(
         cx,
     );
     for (key, label, selected) in [
-        ("pstack_worker", "Worker harness", preferences.worker),
-        ("pstack_reviewer", "Reviewer harness", preferences.reviewer),
+        ("lockin_worker", "Worker harness", preferences.worker),
+        ("lockin_reviewer", "Reviewer harness", preferences.reviewer),
     ] {
         let selected = selected.as_deref().unwrap_or("");
         let mut choices = std::iter::once(Choice::new("", "Conversation harness"))
@@ -68,20 +68,20 @@ pub(super) fn controls(
 }
 
 impl SurfaceContent {
-    pub(super) fn pstack_preferences(&self, cx: &App) -> Preferences {
+    pub(super) fn lockin_preferences(&self, cx: &App) -> Preferences {
         let harness = |key| {
             let name = self.value(key, cx);
             (!name.is_empty()).then_some(name)
         };
         Preferences {
-            enabled: self.value("pstack_enabled", cx) == "on",
-            delegation: match self.value("pstack_delegation", cx).as_str() {
+            enabled: self.value("lockin_enabled", cx) == "on",
+            delegation: match self.value("lockin_delegation", cx).as_str() {
                 "solo" => Delegation::Solo,
                 "parallel" => Delegation::Parallel,
                 _ => Delegation::Auto,
             },
-            worker: harness("pstack_worker"),
-            reviewer: harness("pstack_reviewer"),
+            worker: harness("lockin_worker"),
+            reviewer: harness("lockin_reviewer"),
         }
     }
 }
